@@ -36,8 +36,11 @@ if [ -n "${SUPABASE_ACCESS_TOKEN:-}" ]; then
   echo "5/5 Syncing Auth Redirect URLs & OAuth Providers (Google, Apple, GitHub) via Supabase Management API..."
   AUTH_PATCH_JSON=$(node -e '
     const payload = {
-      site_url: "https://ais-pre-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app",
+      site_url: "https://myeduai.vercel.app",
       uri_allow_list: [
+        "https://myeduai.vercel.app",
+        "https://myeduai.vercel.app/auth/callback",
+        "https://myeduai.vercel.app/**",
         "https://ais-dev-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app",
         "https://ais-dev-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app/auth/callback",
         "https://ais-dev-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app/**",

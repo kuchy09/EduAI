@@ -11,7 +11,7 @@ if (typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform
   const configuredBase =
     safeStorage.getItem('edu_ai_api_base_url') ||
     (import.meta as any).env?.VITE_API_BASE_URL ||
-    'https://ais-pre-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app';
+    'https://myeduai.vercel.app';
   const cleanBase = String(configuredBase).replace(/\/+$/, '');
   const origFetch = window.fetch.bind(window);
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {

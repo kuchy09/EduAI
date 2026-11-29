@@ -2267,13 +2267,23 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: "5mb" }));
 
-// Allow Capacitor / Android WebView origins to reach /api/* cleanly
+// Allow Capacitor / Android WebView, custom domain, and preview origins to reach /api/* cleanly
 app.use((req, res, next) => {
   const origin = String(req.headers.origin || "");
+  const configuredAppOrigin = (() => {
+    try {
+      const raw = String(process.env.APP_URL || "").trim();
+      return raw && /^https?:\/\//i.test(raw) ? new URL(raw).origin : "";
+    } catch {
+      return "";
+    }
+  })();
   if (
+    origin === "https://myeduai.vercel.app" ||
     origin === "https://localhost" ||
     origin === "http://localhost" ||
     origin === "capacitor://localhost" ||
+    (configuredAppOrigin !== "" && origin === configuredAppOrigin) ||
     origin.endsWith(".vercel.app") ||
     origin.endsWith(".run.app")
   ) {
@@ -6713,6 +6723,7 @@ app.get("/api/download", async (req, res) => {
       scheme: "io.supabase.eduai://login-callback",
       apiBaseUrl,
       pwaReady: true,
+      assetLinksConfigured: Boolean(String(process.env.ANDROID_SHA256_FINGERPRINT || "").trim()),
       capacitorReady: fs.existsSync(path.join(process.cwd(), "android", "app", "build.gradle")),
       flutterMobileReady: fs.existsSync(path.join(process.cwd(), "mobile", "pubspec.yaml")),
       apkAvailable,
@@ -7828,7 +7839,7 @@ async function reconcileAdminProfilesOnBoot() {
 async function startDevServer() {
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: "spa",
     });
     app.use(vite.middlewares);

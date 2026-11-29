@@ -6,7 +6,7 @@ import { ParsedEpubDocument, parseEpubArrayBuffer } from '../lib/epubParser';
 interface EpubReaderProps {
   book: Book;
   sourceUrl: string;
-  theme: 'sepia' | 'dark' | 'amoled';
+  theme: 'light' | 'paper' | 'slate' | 'night' | 'sepia' | 'dark' | 'amoled';
   fontSize: 'sm' | 'base' | 'lg' | 'xl';
   fontFamily: 'serif' | 'sans';
   isCachedLocally: boolean;
@@ -159,22 +159,37 @@ export function EpubReader({
       ? 'text-[19px] leading-[1.8]'
       : 'text-[22px] leading-[1.8]';
 
-  const surfaceTextClass =
-    theme === 'dark'
-      ? 'text-[#EDEDED]'
+  const normalizedTheme: 'light' | 'paper' | 'slate' | 'night' =
+    theme === 'sepia'
+      ? 'paper'
+      : theme === 'dark'
+      ? 'slate'
       : theme === 'amoled'
-      ? 'text-[#E5E5EA]'
-      : 'text-[#2C2925]';
+      ? 'night'
+      : theme;
+
+  const isDarkTheme = normalizedTheme === 'slate' || normalizedTheme === 'night';
+
+  const surfaceTextClass =
+    normalizedTheme === 'slate'
+      ? 'text-[#E6ECF1]'
+      : normalizedTheme === 'night'
+      ? 'text-[#EDF2F4]'
+      : normalizedTheme === 'light'
+      ? 'text-[#182026]'
+      : 'text-[#1B1A17]';
 
   const mutedTextClass =
-    theme === 'dark' || theme === 'amoled' ? 'text-stone-400' : 'text-stone-600';
+    isDarkTheme ? 'text-[#8D9AA6]' : 'text-[#6E685C]';
 
   const borderClass =
-    theme === 'dark'
-      ? 'border-white/10'
-      : theme === 'amoled'
-      ? 'border-stone-800'
-      : 'border-stone-300/70';
+    normalizedTheme === 'slate'
+      ? 'border-[#2A3540]'
+      : normalizedTheme === 'night'
+      ? 'border-[#1E262F]'
+      : normalizedTheme === 'light'
+      ? 'border-[#E5E0D5]'
+      : 'border-[#E3DCCD]';
 
   if (loading) {
     return (
@@ -214,11 +229,13 @@ export function EpubReader({
       {showToc && (
         <aside
           className={`w-72 max-w-[82vw] border-r ${borderClass} overflow-y-auto p-4 shrink-0 font-sans ${
-            theme === 'dark'
-              ? 'bg-[#161618]'
-              : theme === 'amoled'
-              ? 'bg-[#080808]'
-              : 'bg-[#ECE3CC]'
+            normalizedTheme === 'slate'
+              ? 'bg-[#181F26]'
+              : normalizedTheme === 'night'
+              ? 'bg-[#0F1318]'
+              : normalizedTheme === 'light'
+              ? 'bg-[#F5F3EE]'
+              : 'bg-[#F3EFE4]'
           }`}
         >
           <div className="flex items-center justify-between mb-3">
@@ -355,7 +372,13 @@ export function EpubReader({
                     key={idx}
                     id={block.id}
                     className={`my-4 px-4 py-3 rounded-xl border ${borderClass} font-mono text-sm text-center overflow-x-auto ${
-                      theme === 'dark' ? 'bg-[#222226]' : theme === 'amoled' ? 'bg-[#121212]' : 'bg-[#EAE0C8]'
+                      normalizedTheme === 'slate'
+                        ? 'bg-[#212A33]'
+                        : normalizedTheme === 'night'
+                        ? 'bg-[#13181E]'
+                        : normalizedTheme === 'light'
+                        ? 'bg-[#F5F3EE]'
+                        : 'bg-[#F3EFE4]'
                     }`}
                   >
                     {block.text}
@@ -368,11 +391,13 @@ export function EpubReader({
                     key={idx}
                     id={block.id}
                     className={`p-5 rounded-xl border ${borderClass} italic font-sans text-[15px] leading-relaxed ${
-                      theme === 'dark'
-                        ? 'bg-[#222226]'
-                        : theme === 'amoled'
-                        ? 'bg-[#121212]'
-                        : 'bg-[#EAE0C8]'
+                      normalizedTheme === 'slate'
+                        ? 'bg-[#212A33]'
+                        : normalizedTheme === 'night'
+                        ? 'bg-[#13181E]'
+                        : normalizedTheme === 'light'
+                        ? 'bg-[#FEF7E5]'
+                        : 'bg-[#F8E8C1]/65'
                     }`}
                   >
                     {renderTextWithHighlights(block.text)}

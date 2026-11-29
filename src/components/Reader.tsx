@@ -1,5 +1,5 @@
 import { Book, Bookmark, Highlight, BookConversionOverview, CanonicalBookChapter } from '../types';
-import { ChevronLeft, List, Settings, MessageSquareText, Search, BookmarkPlus, Bookmark as BookmarkIcon, ExternalLink, FileText, ChevronRight, Highlighter, Trash2, X, CheckCircle2, Loader2, Download as DownloadIcon, Clock, Sun, Type, Copy, BookOpen, Share, Sparkles, WifiOff, Wifi, CloudDownload, HardDriveDownload, Headphones, Quote as QuoteIcon, Image as ImageIcon, SpellCheck } from 'lucide-react';
+import { ChevronLeft, List, Settings, MessageSquareText, Search, BookmarkPlus, Bookmark as BookmarkIcon, ExternalLink, FileText, ChevronRight, Highlighter, Trash2, X, CheckCircle2, Loader2, Download as DownloadIcon, Sun, Moon, Copy, BookOpen, Share, WifiOff, HardDriveDownload, Headphones, Languages, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Document, Page } from 'react-pdf';
 import { motion, AnimatePresence } from 'motion/react';
@@ -19,9 +19,7 @@ import {
 } from '../lib/offlineManager';
 import { triggerCapsuleFeedback } from '../lib/feedback';
 import { QuoteCardModal } from './QuoteCardModal';
-import { QuickDictionaryPopover } from './QuickDictionaryPopover';
-import { ReaderAiHoverTutor } from './ReaderAiHoverTutor';
-import { FloatingEditorToolbar, TextStylePreset, TextAlignment } from './FloatingEditorToolbar';
+import { ReaderStudyPanel, ReaderVisualTheme, StudyInspectorTab, WorkspaceStudyNote } from './ReaderStudyPanel';
 import { EpubReader } from './EpubReader';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
@@ -82,13 +80,14 @@ interface ReaderProps {
   book: Book;
   onClose: () => void;
   onOpenAi: () => void;
+  onOpenStudyStudio?: () => void;
   onAddBookmark: (bookmark: Bookmark) => void;
   bookmarks: Bookmark[];
   user?: any;
   onUpdateProgress?: (bookId: string, progress: number) => void;
 }
 
-export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user, onUpdateProgress }: ReaderProps) {
+export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookmark, bookmarks, user, onUpdateProgress }: ReaderProps) {
   const onUpdateProgressRef = useRef(onUpdateProgress);
   onUpdateProgressRef.current = onUpdateProgress;
   const [showToast, setShowToast] = useState(false);
@@ -151,9 +150,52 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
   const [cachedBlobUrl, setCachedBlobUrl] = useState<string | null>(null);
   const [isCachedLocally, setIsCachedLocally] = useState<boolean>(false);
 
-  // Floating Hovering Sage AI Tutor State (open by default when reading book)
-  const [isAiHoverOpen, setIsAiHoverOpen] = useState<boolean>(true);
+  // Responsive Study Inspector Panel State (Docked on lg+, Sheet on <lg)
+  const [activeStudyTab, setActiveStudyTab] = useState<StudyInspectorTab>('sage');
+  const [isDesktopPanelOpen, setIsDesktopPanelOpen] = useState<boolean>(true);
+  const [isMobilePanelOpen, setIsMobilePanelOpen] = useState<boolean>(false);
   const [aiHoverSelectedText, setAiHoverSelectedText] = useState<string | null>(null);
+  const [aiAutoSubmitTrigger, setAiAutoSubmitTrigger] = useState<number>(0);
+  const [dictionaryRequest, setDictionaryRequest] = useState<{ word: string; contextSentence?: string; token: number } | null>(null);
+  const [translateRequest, setTranslateRequest] = useState<{ text: string; token: number } | null>(null);
+  const [noteRequest, setNoteRequest] = useState<{ snippet: string; token: number } | null>(null);
+  const [showSelectionSwatches, setShowSelectionSwatches] = useState(false);
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const [bookNotes, setBookNotes] = useState<WorkspaceStudyNote[]>(() => {
+    try {
+      const all = JSON.parse(localStorage.getItem('workspace_notes') || '[]');
+      return Array.isArray(all) ? all.filter((n: any) => n?.bookId === book.id) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const all = JSON.parse(localStorage.getItem('workspace_notes') || '[]');
+      setBookNotes(Array.isArray(all) ? all.filter((n: any) => n?.bookId === book.id) : []);
+    } catch {
+      setBookNotes([]);
+    }
+  }, [book.id]);
+
+  const openStudyInspectorTab = (tab: StudyInspectorTab) => {
+    setActiveStudyTab(tab);
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      setIsDesktopPanelOpen(true);
+    } else {
+      setIsMobilePanelOpen(true);
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -410,23 +452,17 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
   const [quoteCardModalOpen, setQuoteCardModalOpen] = useState(false);
   const [activeQuoteForCard, setActiveQuoteForCard] = useState<{ text: string; pageNumber?: number }>({ text: '' });
 
-  // Quick Dictionary Popover State
-  const [dictionaryTarget, setDictionaryTarget] = useState<{
-    word: string;
-    x: number;
-    y: number;
-    contextSentence?: string;
-  } | null>(null);
-
-  const handleOpenDictionary = (wordToDefine: string, x: number, y: number, contextSentence?: string) => {
+  const handleOpenDictionary = (wordToDefine: string, _x: number, _y: number, contextSentence?: string) => {
+    const cleaned = wordToDefine.trim();
+    if (!cleaned) return;
     triggerCapsuleFeedback({ pitch: 620, volume: 0.16, hapticDuration: 12 });
     setSelectionRange(null);
-    setDictionaryTarget({
-      word: wordToDefine.trim(),
-      x,
-      y,
-      contextSentence
+    setDictionaryRequest({
+      word: cleaned,
+      contextSentence,
+      token: Date.now(),
     });
+    openStudyInspectorTab('dictionary');
   };
 
   const handleOpenQuoteCard = (text: string, pageNum?: number) => {
@@ -453,31 +489,26 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
     else if (fontSize === 'xl') localStorage.setItem('fontSize', 'Large');
     else localStorage.setItem('fontSize', 'Medium');
   }, [fontSize]);
-  const getInitialTheme = (): 'sepia' | 'dark' | 'amoled' => {
+
+  const getInitialTheme = (): ReaderVisualTheme => {
     try {
       const saved = localStorage.getItem('edu_reader_theme');
-      if (saved === 'sepia' || saved === 'dark' || saved === 'amoled') return saved;
+      if (saved === 'light' || saved === 'paper' || saved === 'slate' || saved === 'night') return saved;
+      if (saved === 'sepia') return 'paper';
+      if (saved === 'dark') return 'slate';
+      if (saved === 'amoled') return 'night';
       const appTheme = localStorage.getItem('theme');
-      if (appTheme === 'dark' || document.documentElement.classList.contains('dark')) return 'dark';
+      if (appTheme === 'dark' || document.documentElement.classList.contains('dark')) return 'slate';
     } catch {}
-    return 'sepia';
+    return 'paper';
   };
-  const [theme, setTheme] = useState<'sepia' | 'dark' | 'amoled'>(getInitialTheme);
+  const [theme, setTheme] = useState<ReaderVisualTheme>(getInitialTheme);
 
   useEffect(() => {
     try {
       localStorage.setItem('edu_reader_theme', theme);
     } catch {}
   }, [theme]);
-
-  // Note Scratchpad Composer Modal State with Floating Text Editor Toolbar
-  const [noteComposerOpen, setNoteComposerOpen] = useState(false);
-  const [noteDraftText, setNoteDraftText] = useState('');
-  const [noteDraftSnippet, setNoteDraftSnippet] = useState('');
-  const [noteStyle, setNoteStyle] = useState<TextStylePreset>('Style 01');
-  const [noteAlign, setNoteAlign] = useState<TextAlignment>('left');
-  const [noteBold, setNoteBold] = useState(false);
-  const [noteItalic, setNoteItalic] = useState(false);
 
   const getInitialViewMode = (): 'slide' | 'scroll' => {
     try {
@@ -502,18 +533,6 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
   const [showHighlights, setShowHighlights] = useState(true);
   const [readerMode, setReaderMode] = useState<'read' | 'listen'>('read');
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [currentTime, setCurrentTime] = useState<string>(() => {
-    const d = new Date();
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  });
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const d = new Date();
-      setCurrentTime(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-    }, 30000);
-    return () => clearInterval(interval);
-  }, []);
 
   const handleToggleListen = () => {
     if (readerMode === 'read') {
@@ -536,21 +555,60 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
     }
   };
 
-  const handleCycleTheme = () => {
-    const nextTheme: 'sepia' | 'dark' | 'amoled' = 
-      theme === 'sepia' ? 'dark' : theme === 'dark' ? 'amoled' : 'sepia';
-    setTheme(nextTheme);
+  const handleSaveBookNote = (noteBody: string, snippet?: string) => {
+    const noteText = noteBody.trim() || snippet?.trim() || '';
+    if (!noteText) return;
+    const storedNotes = (() => {
+      try {
+        return JSON.parse(localStorage.getItem('workspace_notes') || '[]');
+      } catch {
+        return [];
+      }
+    })();
+    const newNote: WorkspaceStudyNote = {
+      id: crypto.randomUUID(),
+      bookId: book.id,
+      bookTitle: book.title,
+      pageNumber,
+      snippet: snippet?.trim() || undefined,
+      note: noteBody.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    const nextAll = [newNote, ...(Array.isArray(storedNotes) ? storedNotes : [])];
     try {
-      localStorage.setItem('edu_reader_theme', nextTheme);
+      localStorage.setItem('workspace_notes', JSON.stringify(nextAll));
     } catch {}
-    triggerCapsuleFeedback({ pitch: nextTheme === 'dark' ? 520 : nextTheme === 'amoled' ? 440 : 680, volume: 0.16, hapticDuration: 12 });
+    setBookNotes(nextAll.filter((n: any) => n?.bookId === book.id));
+    triggerCapsuleFeedback({ pitch: 720, volume: 0.18, hapticDuration: 14 });
+    setToastMessage('Note saved to Study Workspace!');
+    setShowToast(true);
+    setTimeout(() => setShowToast(false), 3000);
+  };
+
+  const handleDeleteBookNote = (noteId: string) => {
+    try {
+      const all = JSON.parse(localStorage.getItem('workspace_notes') || '[]');
+      const nextAll = Array.isArray(all) ? all.filter((n: any) => n?.id !== noteId) : [];
+      localStorage.setItem('workspace_notes', JSON.stringify(nextAll));
+      setBookNotes(nextAll.filter((n: any) => n?.bookId === book.id));
+    } catch {}
+  };
+
+  const stepFontSize = (direction: -1 | 1) => {
+    const order: Array<'sm' | 'base' | 'lg' | 'xl'> = ['sm', 'base', 'lg', 'xl'];
+    const idx = order.indexOf(fontSize);
+    const nextIdx = Math.max(0, Math.min(order.length - 1, idx + direction));
+    setFontSize(order[nextIdx]);
+    triggerCapsuleFeedback({ pitch: direction > 0 ? 660 : 540, volume: 0.14, hapticDuration: 10 });
   };
 
   const settingsDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (settingsDropdownRef.current && !settingsDropdownRef.current.contains(event.target as Node)) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('[data-settings-toggle="true"]')) return;
+      if (settingsDropdownRef.current && !settingsDropdownRef.current.contains(target as Node)) {
         setShowSettingsDropdown(false);
       }
     };
@@ -1251,515 +1309,452 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
     xl: 'text-xl md:text-2xl leading-relaxed font-medium font-serif'
   };
 
-  const themeClasses: Record<string, string> = {
-    sepia: 'bg-[#F4ECD8] text-[#2C2925]',
-    dark: 'bg-[#121212] text-[#EDEDED]',
-    amoled: 'bg-black text-[#E5E5EA]'
+  const isDarkTheme = theme === 'slate' || theme === 'night';
+
+  const themeClasses: Record<ReaderVisualTheme, string> = {
+    light: 'bg-[#FCFBF8] text-[#182026]',
+    paper: 'bg-[#FAF6EC] text-[#1B1A17]',
+    slate: 'bg-[#1B2229] text-[#E6ECF1]',
+    night: 'bg-[#0B0E11] text-[#EDF2F4]',
   };
 
+  const topBarBgClass =
+    theme === 'night'
+      ? 'bg-[#080A0D] border-[#1E262F] text-[#EDF2F4]'
+      : theme === 'slate'
+      ? 'bg-[#161C22] border-[#2A3540] text-[#E6ECF1]'
+      : theme === 'light'
+      ? 'bg-[#F5F3EE] border-[#E5E0D5] text-[#182026]'
+      : 'bg-[#F3EFE4] border-[#E3DCCD] text-[#1B1A17]';
+
+  const segmentedShellClass =
+    isDarkTheme
+      ? 'bg-white/[0.06] border-white/10'
+      : 'bg-black/[0.04] border-black/10';
+
+  const segmentedActiveClass =
+    isDarkTheme
+      ? 'bg-[#26313A] text-[#EDF2F4] shadow-xs border border-white/10'
+      : 'bg-white text-[#182026] shadow-xs border border-black/10';
+
+  const mutedInkClass = isDarkTheme ? 'text-[#8D9AA6]' : 'text-[#6E685C]';
+  const hairlineClass = isDarkTheme ? 'border-white/10' : 'border-black/10';
+
+  const pdfPageRenderWidth = useMemo(() => {
+    const reservedRight = viewportWidth >= 1024 && isDesktopPanelOpen ? 420 : 0;
+    const reservedLeft = viewportWidth >= 1024 && showSidebar ? 320 : 0;
+    const avail = Math.max(280, viewportWidth - reservedRight - reservedLeft - 48);
+    return Math.min(avail, 760);
+  }, [viewportWidth, isDesktopPanelOpen, showSidebar]);
+
+  const totalBookNotesCount = bookNotes.length + highlights.length;
+  const activeChapterOrUnit =
+    activeCanonicalPosition?.chapter?.title || activeEpubTitle || book.curriculum?.join(' · ') || 'Core Textbook';
+
   return (
-    <div className={`fixed inset-0 z-50 flex flex-col ${fontFamily === 'serif' ? 'font-serif' : 'font-sans'} ${themeClasses[theme]} transition-colors duration-250 main-canvas-bg`}>
-      {/* Reader Header */}
-      <header className={`h-16 backdrop-blur-2xl backdrop-saturate-150 border-b flex items-center justify-between px-4 sticky top-0 shrink-0 font-sans z-30 transition-colors duration-250 ${
-        theme === 'dark' ? 'bg-[#121212]/85 border-white/10 text-[#EDEDED]' : 
-        theme === 'amoled' ? 'bg-black/80 border-stone-800 text-[#E5E5EA]' :
-        'bg-[#F4ECD8]/85 border-stone-300/60 text-[#2C2925]'
-      }`}>
-      
-        <div className="flex items-center gap-2 min-w-0">
-          <button onClick={onClose} className="p-2 opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 rounded-full transition-colors cursor-pointer shrink-0">
-            <ChevronLeft className="w-5 h-5" />
-          </button>
-          <div className="min-w-0">
-            <h1 className="text-sm font-semibold truncate max-w-[140px] sm:max-w-xs md:max-w-md opacity-95">{book.title}</h1>
-            <p className="text-[11px] opacity-65 truncate max-w-[200px] sm:max-w-sm tabular-nums">
-              {activeCanonicalPosition?.chapter?.title
-                ? `${activeCanonicalPosition.chapter.title} · `
-                : ''}
-              {activeFormat === 'epub'
-                ? (numPages ? `Chapter ${pageNumber} of ${numPages} · EPUB 3` : 'EPUB 3 Reflowable')
-                : (numPages ? `Page ${pageNumber} of ${numPages}` : (book.author || 'Academic Reader'))}
-            </p>
-          </div>
-        </div>
-        
-        <div className="flex items-center gap-1 md:gap-2 shrink-0">
-          {/* Hybrid PDF / EPUB 3 Switcher */}
-          {book.fileUrl && (
-            <div className="hidden sm:flex items-center bg-black/5 dark:bg-white/10 p-0.5 rounded-lg border border-black/5 dark:border-white/10">
+    <div className={`fixed inset-0 z-50 flex flex-col ${fontFamily === 'serif' ? 'font-serif' : 'font-sans'} ${themeClasses[theme]} transition-colors duration-250`}>
+      {/* Responsive Reader Header */}
+      <header className={`relative border-b shrink-0 font-sans z-30 transition-colors duration-250 ${topBarBgClass}`}>
+        <div className="px-3 sm:px-5 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+          {/* Row 1 / Left Zone: Back + Book Context + Format & TOC */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                onClick={() => handleSwitchFormat('pdf')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeFormat === 'pdf'
-                    ? 'bg-white dark:bg-stone-800 shadow-xs text-brand-700 dark:text-brand-300'
-                    : 'opacity-70 hover:opacity-100'
-                }`}
+                onClick={onClose}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                title="Back to Library"
+                aria-label="Back to Library"
               >
-                PDF
+                <ChevronLeft className="w-5 h-5" />
               </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchFormat('epub')}
-                title={epubAvailable ? 'Switch to reflowable EPUB 3 edition' : 'EPUB 3 conversion not yet published'}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeFormat === 'epub'
-                    ? 'bg-white dark:bg-stone-800 shadow-xs text-brand-700 dark:text-brand-300'
-                    : epubAvailable
-                    ? 'opacity-75 hover:opacity-100'
-                    : 'opacity-45'
-                }`}
-              >
-                EPUB 3
-              </button>
-            </div>
-          )}
 
-          {/* Unified Table of Contents, Search & Bookmarks Drawer Toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              setSidebarTab((prev) => (showSidebar ? prev : 'chapters'));
-              setShowSidebar((prev) => !prev);
-            }}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-              showSidebar
-                ? 'bg-brand-600 text-white shadow-xs'
-                : 'opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5'
-            }`}
-            title="Table of Contents, Search & Bookmarks"
-          >
-            <List className="w-4 h-4" />
-            <span className="hidden md:inline">Contents</span>
-          </button>
-
-          {/* Offline / Online Status Badge */}
-          {!isOnline ? (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-500/15 text-amber-500 border border-amber-500/30">
-              <WifiOff className="w-3.5 h-3.5 text-amber-500" />
-              <span className="hidden sm:inline">Offline Mode</span>
-            </div>
-          ) : (
-            <button
-              onClick={async () => {
-                if (isCachedLocally) {
-                  setToastMessage('This book is already saved for offline reading.');
-                  setShowToast(true);
-                  setTimeout(() => setShowToast(false), 3000);
-                  return;
-                }
-                try {
-                  setToastMessage('Saving book for offline reading...');
-                  setShowToast(true);
-                  await downloadBook(book);
-                  const cachedUrl = await getCachedBookBlobUrl(book.id);
-                  if (cachedUrl) {
-                    setCachedBlobUrl(cachedUrl);
-                    setIsCachedLocally(true);
-                  }
-                  setToastMessage('Book successfully cached for offline reading!');
-                  setTimeout(() => setShowToast(false), 3500);
-                } catch (e: any) {
-                  setToastMessage('Failed to cache book: ' + (e.message || 'Error'));
-                  setTimeout(() => setShowToast(false), 3500);
-                }
-              }}
-              disabled={isDownloading(book.id)}
-              className={`p-2 rounded-full transition-colors flex items-center gap-1 cursor-pointer ${
-                isCachedLocally 
-                  ? 'text-emerald-500 bg-emerald-500/10' 
-                  : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5'
-              }`}
-              title={isCachedLocally ? 'Downloaded for offline reading' : 'Save for offline reading'}
-            >
-              {isDownloading(book.id) ? (
-                <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
-              ) : isCachedLocally ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-              ) : (
-                <HardDriveDownload className="w-4 h-4" />
-              )}
-            </button>
-          )}
-
-          <button 
-            onClick={handleBookmark}
-            className={`p-2 rounded-full transition-colors flex items-center gap-1 cursor-pointer ${isBookmarked ? 'text-indigo-500 bg-indigo-500/10' : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5'}`}
-            title="Bookmark Current Location"
-          >
-            {isBookmarked ? <BookmarkIcon className="w-4 h-4 fill-current" /> : <BookmarkPlus className="w-4 h-4" />}
-          </button>
-
-          <div className="relative" ref={settingsDropdownRef}>
-            <button
-              onClick={() => setShowSettingsDropdown(prev => !prev)}
-              className="p-2 rounded-full transition-colors opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
-              title="Reader Settings"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-
-            {showSettingsDropdown && (
-              <div className={`absolute right-0 top-full mt-2 w-72 rounded-2xl shadow-2xl border backdrop-blur-2xl p-4 flex flex-col gap-4 z-50 animate-in fade-in zoom-in-95 duration-150 ${theme === 'dark' ? 'bg-[#1C1C1E]/95 border-[#2C2C2E] text-white' : theme === 'amoled' ? 'bg-black/95 border-stone-800 text-white' : 'bg-white/95 border-stone-200 text-stone-900'}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider opacity-60">Reader View</span>
-                  <button onClick={() => setShowSettingsDropdown(false)} className="p-1.5 opacity-50 hover:opacity-100">
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                
-                {/* Reader Format Engine */}
-                <div>
-                  <div className="text-xs font-medium opacity-60 mb-2">Document Engine</div>
-                  <div className="flex items-center bg-black/5 dark:bg-white/5 p-1 rounded-xl">
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchFormat('epub')}
-                      className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${activeFormat === 'epub' ? 'bg-white dark:bg-stone-800 shadow-sm text-brand-600 dark:text-brand-400' : epubAvailable ? 'opacity-70' : 'opacity-45'}`}
-                    >
-                      EPUB 3 Reflow
-                    </button>
+              <div className={`flex items-center gap-1 p-1 rounded-xl border min-w-0 ${segmentedShellClass}`}>
+                <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold truncate max-w-[180px] sm:max-w-[260px] ${segmentedActiveClass}`}>
+                  {book.title}
+                </span>
+                {book.fileUrl && (
+                  <div className="hidden sm:flex items-center gap-0.5 pl-0.5">
                     <button
                       type="button"
                       onClick={() => handleSwitchFormat('pdf')}
-                      className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${activeFormat === 'pdf' ? 'bg-white dark:bg-stone-800 shadow-sm text-brand-600 dark:text-brand-400' : 'opacity-70'}`}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        activeFormat === 'pdf' ? segmentedActiveClass : `${mutedInkClass} hover:opacity-100`
+                      }`}
                     >
-                      PDF Pages
+                      PDF
                     </button>
-                  </div>
-                </div>
-
-                {/* View Mode */}
-                <div className="flex items-center bg-black/5 dark:bg-white/5 p-1 rounded-xl">
-                  <button
-                    onClick={() => setViewMode('slide')}
-                    className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-sm font-medium rounded-lg transition-all cursor-pointer ${viewMode === 'slide' ? 'bg-white dark:bg-stone-800 shadow-sm' : 'opacity-70'}`}
-                  >
-                    Slide
-                  </button>
-                  <button
-                    onClick={() => setViewMode('scroll')}
-                    className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-sm font-medium rounded-lg transition-all cursor-pointer ${viewMode === 'scroll' ? 'bg-white dark:bg-stone-800 shadow-sm' : 'opacity-70'}`}
-                  >
-                    Scroll
-                  </button>
-                </div>
-
-                {/* Theme */}
-                <div className="flex items-center bg-black/5 dark:bg-white/5 p-1 rounded-xl">
-                  <button onClick={() => setTheme('sepia')} className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-sm font-medium rounded-lg transition-all cursor-pointer ${theme === 'sepia' ? 'bg-white text-stone-900 shadow-sm' : 'opacity-70'}`}>
-                    Sepia
-                  </button>
-                  <button onClick={() => setTheme('dark')} className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-sm font-medium rounded-lg transition-all cursor-pointer ${theme === 'dark' ? 'bg-stone-800 text-white shadow-sm' : 'opacity-70'}`}>
-                    Dark
-                  </button>
-                  <button onClick={() => setTheme('amoled')} className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-sm font-medium rounded-lg transition-all cursor-pointer ${theme === 'amoled' ? 'bg-black text-white shadow-sm' : 'opacity-70'}`}>
-                    Amoled
-                  </button>
-                </div>
-
-                {/* Font Size */}
-                <div>
-                  <div className="text-xs font-medium opacity-60 mb-2">Text Size</div>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => setFontSize('sm')} className={`flex-1 py-1 text-sm rounded-lg border transition-all cursor-pointer ${fontSize === 'sm' ? 'border-brand-500 bg-brand-500/10 text-brand-600' : 'border-stone-200 dark:border-stone-700'}`}>Aa</button>
-                    <button onClick={() => setFontSize('base')} className={`flex-1 py-1 text-base rounded-lg border transition-all cursor-pointer ${fontSize === 'base' ? 'border-brand-500 bg-brand-500/10 text-brand-600' : 'border-stone-200 dark:border-stone-700'}`}>Aa</button>
-                    <button onClick={() => setFontSize('lg')} className={`flex-1 py-1 text-lg rounded-lg border transition-all cursor-pointer ${fontSize === 'lg' ? 'border-brand-500 bg-brand-500/10 text-brand-600' : 'border-stone-200 dark:border-stone-700'}`}>Aa</button>
-                    <button onClick={() => setFontSize('xl')} className={`flex-1 py-1 text-xl rounded-lg border transition-all cursor-pointer ${fontSize === 'xl' ? 'border-brand-500 bg-brand-500/10 text-brand-600' : 'border-stone-200 dark:border-stone-700'}`}>Aa</button>
-                  </div>
-                </div>
-
-                {/* Font Style */}
-                <div>
-                  <div className="text-xs font-medium opacity-60 mb-2">Typography</div>
-                  <div className="flex gap-2">
-                    <button onClick={() => setFontFamily('serif')} className={`flex-1 py-1.5 text-sm font-serif rounded-lg border transition-all cursor-pointer ${fontFamily === 'serif' ? 'border-brand-500 bg-brand-500/10 text-brand-600' : 'border-stone-200 dark:border-stone-700'}`}>Serif</button>
-                    <button onClick={() => setFontFamily('sans')} className={`flex-1 py-1.5 text-sm font-sans rounded-lg border transition-all cursor-pointer ${fontFamily === 'sans' ? 'border-brand-500 bg-brand-500/10 text-brand-600' : 'border-stone-200 dark:border-stone-700'}`}>Sans-Serif</button>
-                  </div>
-                </div>
-
-                {/* Show Highlights Toggle */}
-                <button 
-                  onClick={() => setShowHighlights(!showHighlights)} 
-                  className="flex items-center justify-between w-full py-2 group cursor-pointer"
-                >
-                  <span className="text-sm font-medium">Show Highlights</span>
-                  <div className={`w-10 h-6 rounded-full transition-colors flex items-center px-1 ${showHighlights ? 'bg-brand-500' : 'bg-stone-300 dark:bg-stone-700'}`}>
-                    <div className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${showHighlights ? 'translate-x-4' : 'translate-x-0'}`}></div>
-                  </div>
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="w-px h-6 bg-stone-200 dark:bg-stone-700 mx-1 md:mx-2"></div>
-          <button 
-            onClick={() => {
-              triggerCapsuleFeedback({ pitch: 700, volume: 0.14, hapticDuration: 12 });
-              setIsAiHoverOpen(prev => !prev);
-            }}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-sm font-medium transition-all shadow-sm cursor-pointer ${
-              isAiHoverOpen 
-                ? 'bg-brand-600 text-white shadow-brand-500/25 ring-2 ring-brand-400/40' 
-                : 'liquid-glass-pill text-brand-700 dark:text-brand-300 hover:scale-105 active:scale-95'
-            }`}
-            title={isAiHoverOpen ? "Sage AI Tutor Active (Hovering in book)" : "Open Sage AI Hover Tutor"}
-          >
-            <MessageSquareText className="w-4 h-4" />
-            <span className="hidden md:inline">Sage AI Tutor</span>
-            {isAiHoverOpen && (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            )}
-          </button>
-        </div>
-      </header>
-
-      {/* Reader Body and Drawer Layout */}
-      <div className="flex-1 flex overflow-hidden relative">
-        {/* Main Content Area */}
-        <main 
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          onDoubleClick={handleDoubleClick}
-          className={`flex-1 flex overflow-hidden items-center justify-center relative ${showSidebar ? 'mr-0 lg:mr-80' : ''} transition-all duration-300 ${
-            theme === 'dark' ? 'bg-[#1C1C1E]' : theme === 'amoled' ? 'bg-black' : 'bg-[#F4ECD8]'
-          }`}
-        >
-          {book && activeFormat === 'epub' ? (
-            <EpubReader
-              book={book}
-              sourceUrl={
-                (isNativeEpub && cachedBlobUrl) ||
-                (book.fileUrl && book.fileUrl.startsWith('http') && isNativeEpub
-                  ? book.fileUrl
-                  : `/api/books/${encodeURIComponent(book.id)}/epub`)
-              }
-              theme={theme}
-              fontSize={fontSize}
-              fontFamily={fontFamily}
-              isCachedLocally={isCachedLocally}
-              renderTextWithHighlights={renderTextWithHighlights}
-              canonicalChapters={canonicalChapters}
-              externalChapterHref={epubNavigation?.href}
-              externalAnchor={epubNavigation?.anchor}
-              navigationToken={epubNavigation?.token}
-              onFallbackToPdf={() => setActiveFormat('pdf')}
-              onChapterProgress={(idx, total, chapterTitle, chapterHref) => {
-                setActiveEpubHref(chapterHref);
-                setActiveEpubTitle(chapterTitle);
-                setNumPages(total);
-                const matchingChapter = canonicalChapters.find(
-                  (c) => c.epubHref.toLowerCase() === chapterHref.replace(/^OEBPS\//i, '').toLowerCase()
-                );
-                if (matchingChapter?.pdfPageStart) {
-                  setPageNumber(matchingChapter.pdfPageStart);
-                } else {
-                  setPageNumber(idx + 1);
-                }
-                if (total > 0) {
-                  const pct = Math.min(100, Math.round(((idx + 1) / total) * 100));
-                  setReadingProgress(pct);
-                  onUpdateProgressRef.current?.(book.id, pct);
-                }
-              }}
-            />
-          ) : book ? (
-            <div 
-              ref={pdfContainerRef} 
-              className={`flex-1 h-full overflow-y-auto flex justify-center pb-28 pt-2 transition-colors duration-250 ${
-                theme === 'dark' ? 'bg-[#1C1C1E]' : theme === 'amoled' ? 'bg-black' : 'bg-[#F4ECD8]'
-              }`}
-            >
-              {!cachedBlobUrl && !allowSummaryFallback && binaryAvailability === 'checking' ? (
-                <div className="flex flex-col items-center justify-center p-20 text-stone-500 font-sans">
-                  <div className="w-8 h-8 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mb-4"></div>
-                  Checking cloud storage...
-                </div>
-              ) : !cachedBlobUrl && !allowSummaryFallback && binaryAvailability === 'missing' ? (
-                <div className="flex flex-col items-center justify-center p-8 sm:p-16 text-stone-700 dark:text-stone-200 max-w-md text-center font-sans">
-                  <FileText className="w-12 h-12 mb-4 text-amber-500 opacity-80" />
-                  <p className="font-semibold text-base mb-1.5">
-                    Source textbook file not found in cloud storage
-                  </p>
-                  <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
-                    The catalog entry for &ldquo;{book.title}&rdquo; exists ({book.fileUrl || book.id}), but its PDF binary was never stored in Backblaze B2 (Edu-AI-Cloud) or Supabase Storage. Re-attach the PDF in the Admin Dashboard to restore the full book.
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setPdfLoadError(null);
-                        setAllowSummaryFallback(true);
-                      }}
-                      className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                      onClick={() => handleSwitchFormat('epub')}
+                      title={epubAvailable ? 'Switch to reflowable EPUB 3 edition' : 'EPUB 3 conversion not yet published'}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        activeFormat === 'epub'
+                          ? segmentedActiveClass
+                          : epubAvailable
+                          ? `${mutedInkClass} hover:opacity-100`
+                          : 'opacity-40'
+                      }`}
                     >
-                      Open Quick Syllabus Summary
+                      EPUB 3
                     </button>
                   </div>
-                </div>
-              ) : (
-              <Document
-                file={
-                  cachedBlobUrl ||
-                  ((book.fileUrl && book.fileUrl.startsWith('http')) 
-                    ? book.fileUrl 
-                    : `/api/download?key=${encodeURIComponent(book.fileUrl || book.id)}${allowSummaryFallback ? '&fallback=summary' : ''}`)
-                }
-                onLoadSuccess={(doc) => {
-                  setPdfLoadError(null);
-                  onDocumentLoadSuccess(doc);
-                }}
-                onItemClick={({ pageNumber }) => setPageNumber(pageNumber)}
-                onLoadError={(error) => {
-                  console.warn("Document load error caught gracefully:", error.message);
-                  setPdfLoadError(error.message || 'Missing or unreadable PDF');
-                }}
-                loading={
-                  <div className="flex flex-col items-center justify-center p-20 text-stone-500 font-sans">
-                    <div className="w-8 h-8 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mb-4"></div>
-                    {cachedBlobUrl ? 'Loading offline document...' : 'Loading document...'}
-                  </div>
-                }
-                error={
-                  <div className="flex flex-col items-center justify-center p-8 sm:p-16 text-stone-700 dark:text-stone-200 max-w-md text-center font-sans">
-                    <FileText className="w-12 h-12 mb-4 text-amber-500 opacity-80" />
-                    <p className="font-semibold text-base mb-1.5">
-                      Source textbook file not found in cloud storage
-                    </p>
-                    <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
-                      The catalog entry for &ldquo;{book.title}&rdquo; exists ({book.fileUrl || book.id}), but its PDF binary was never stored in Backblaze B2 (Edu-AI-Cloud) or Supabase Storage. Re-attach the PDF in the Admin Dashboard to restore the full book.
-                    </p>
-                    {pdfLoadError && (
-                      <p className="mt-2 font-mono text-[10px] text-stone-400 break-all">{pdfLoadError}</p>
-                    )}
-                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                      {!allowSummaryFallback && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPdfLoadError(null);
-                            setAllowSummaryFallback(true);
-                          }}
-                          className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-                        >
-                          Open Quick Syllabus Summary
-                        </button>
-                      )}
-                      <DownloadFallback book={book} />
-                    </div>
-                  </div>
-                }
-              >
-                {viewMode === 'scroll' ? (
-                  <div className="flex flex-col items-center gap-8 py-8">
-                    {Array.from(new Array(numPages || 0), (el, index) => (
-                      <div 
-                        key={`page_${index + 1}`} 
-                        data-page-number={index + 1}
-                        className={`relative shadow-xl bg-white transition-all duration-300 ${theme === 'dark' || theme === 'amoled' ? 'invert-[0.92] hue-rotate-180 brightness-95' : ''}`}
-                      >
-                         <Page 
-                            pageNumber={index + 1} 
-                            width={Math.min(window.innerWidth - 32, 800)}
-                            scale={fontSize === 'sm' ? 0.8 : fontSize === 'base' ? 1.0 : fontSize === 'lg' ? 1.2 : 1.5}
-                            renderTextLayer={true}
-                            renderAnnotationLayer={showHighlights}
-                          />
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <AnimatePresence mode="wait">
-                    <motion.div
-                      key={pageNumber}
-                      initial={{ opacity: 0, x: 20 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      exit={{ opacity: 0, x: -20 }}
-                      transition={{ duration: 0.2 }}
-                      className="relative group inline-block"
-                    >
-                      <div className={`transition-all duration-300 ${theme === 'dark' || theme === 'amoled' ? 'invert-[0.92] hue-rotate-180 brightness-95' : ''}`}>
-                        <Page 
-                          pageNumber={pageNumber} 
-                          className="my-8 shadow-xl"
-                          width={Math.min(window.innerWidth - 32, 800)}
-                          scale={fontSize === 'sm' ? 0.8 : fontSize === 'base' ? 1.0 : fontSize === 'lg' ? 1.2 : 1.5}
-                          renderTextLayer={true}
-                          renderAnnotationLayer={showHighlights}
-                        />
-                      </div>
-
-                      {/* Page Navigation Arrows Inside the Page */}
-                      {pageNumber > 1 && (
-                        <button
-                          onClick={goToPrevPage}
-                          className="absolute left-4 top-1/2 -translate-y-1/2 p-3 bg-white/90 hover:bg-white dark:bg-slate-800/90 dark:hover:bg-slate-700 rounded-full shadow-xl backdrop-blur-sm z-20 transition-all opacity-0 group-hover:opacity-100 focus:opacity-100 hover:scale-105 active:scale-95"
-                          aria-label="Previous page"
-                        >
-                          <ChevronLeft className="w-7 h-7 text-stone-700 dark:text-stone-300" />
-                        </button>
-                      )}
-                      {pageNumber < (numPages || 1) && (
-                        <button
-                          onClick={goToNextPage}
-                          className="absolute right-4 top-1/2 -translate-y-1/2 p-3 bg-white/90 hover:bg-white dark:bg-slate-800/90 dark:hover:bg-slate-700 rounded-full shadow-xl backdrop-blur-sm z-20 transition-all opacity-0 group-hover:opacity-100 focus:opacity-100 hover:scale-105 active:scale-95"
-                          aria-label="Next page"
-                        >
-                          <ChevronRight className="w-7 h-7 text-stone-700 dark:text-stone-300" />
-                        </button>
-                      )}
-                    </motion.div>
-                  </AnimatePresence>
                 )}
-              </Document>
-              )}
-              
-            </div>
-          ) : (
-            <div ref={scrollContainerRef} className={`flex-1 overflow-y-auto px-4 py-8 sm:px-6 sm:py-12 lg:py-20 lg:px-20 pb-32 transition-colors duration-250 ${themeClasses[theme]}`}>
-              <div className="max-w-2xl mx-auto space-y-6 sm:space-y-8">
-                <h2 className="text-2xl sm:text-3xl font-display font-bold mb-6 sm:mb-8 font-serif tracking-tight border-b border-current/15 pb-4">Chapter 1: The Foundations</h2>
-                
-                <div className={`space-y-6 sm:space-y-8 ${fontSizeClasses[fontSize]}`}>
-                  <p className="first-letter:text-5xl md:first-letter:text-6xl first-letter:font-bold first-letter:mr-2 first-letter:float-left first-letter:text-current font-serif">
-                    {renderTextWithHighlights("Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.")}
-                  </p>
-                  <p>
-                    {renderTextWithHighlights("Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum. Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium, totam rem aperiam, eaque ipsa quae ab illo inventore veritatis et quasi architecto beatae vitae dicta sunt explicabo.")}
-                  </p>
-                  
-                  <div className={`p-6 md:p-8 rounded-2xl border-l-4 border-brand-500 italic my-8 md:my-10 font-sans shadow-sm ${theme === 'dark' ? 'bg-[#2C2C2E] text-[#E5E5EA]' : theme === 'amoled' ? 'bg-[#141414] text-[#E5E5EA]' : 'bg-[#EAE0C8] text-[#2C2925]'}`}>
-                    "{renderTextWithHighlights(`The principles of ${book.category} explored in ${book.title} represent a cornerstone of modern educational frameworks.`)}"
-                  </div>
-
-                  <p>
-                    {renderTextWithHighlights("Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt. Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit, sed quia non numquam eius modi tempora incidunt ut labore et dolore magnam aliquam quaerat voluptatem.")}
-                  </p>
-                  <p>
-                    {renderTextWithHighlights("Ut enim ad minima veniam, quis nostrum exercitationem ullam corporis suscipit laboriosam, nisi ut aliquid ex ea commodi consequatur? Quis autem vel eum iure reprehenderit qui in ea voluptate velit esse quam nihil molestiae consequatur, vel illum qui dolorem eum fugiat quo voluptas nulla pariatur?")}
-                  </p>
-                  <p>
-                    {renderTextWithHighlights("At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati cupiditate non provident, similique sunt in culpa qui officia deserunt mollitia animi, id est laborum et dolorum fuga. Et harum quidem rerum facilis est et expedita distinctio.")}
-                  </p>
-                </div>
               </div>
             </div>
-          )}
-        </main>
 
-        {/* Right-Hand Unified Canonical TOC, Search, Bookmarks & Highlights Drawer */}
+            {/* Compact Right Icons on Small Screens (Contents, Offline, Bookmark, Settings) */}
+            <div className="flex lg:hidden items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarTab((prev) => (showSidebar ? prev : 'chapters'));
+                  setShowSidebar((prev) => !prev);
+                }}
+                className={`p-2 rounded-lg text-xs font-medium cursor-pointer ${
+                  showSidebar ? 'bg-brand-600 text-white' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+                title="Contents & Search"
+              >
+                <List className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleBookmark}
+                className={`p-2 rounded-lg cursor-pointer ${isBookmarked ? 'text-brand-600 dark:text-brand-400' : 'hover:bg-black/5 dark:hover:bg-white/10'}`}
+                title="Bookmark Current Location"
+              >
+                {isBookmarked ? <BookmarkIcon className="w-4 h-4 fill-current" /> : <BookmarkPlus className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                data-settings-toggle="true"
+                onClick={() => setShowSettingsDropdown((prev) => !prev)}
+                className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                title="Reader Options"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2 (Tablet Study Tools) / Right Zone (Desktop Utility Controls) */}
+          <div className="hidden sm:flex items-center justify-between lg:justify-end gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0">
+
+            {/* Tablet Study Tools Bar (sm to <lg): Sage AI | Dictionary | Translate | Notes */}
+            <div className={`hidden sm:flex lg:hidden items-center gap-0.5 p-1 rounded-xl border shrink-0 ${segmentedShellClass}`}>
+              {(
+                [
+                  { id: 'sage', label: 'Sage AI', icon: MessageSquareText },
+                  { id: 'dictionary', label: 'Dictionary', icon: BookOpen },
+                  { id: 'translate', label: 'Translate', icon: Languages },
+                  { id: 'notes', label: `Notes (${totalBookNotesCount})`, icon: BookmarkIcon },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const isActive = isMobilePanelOpen && activeStudyTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      triggerCapsuleFeedback({ pitch: 620, volume: 0.14, hapticDuration: 10 });
+                      openStudyInspectorTab(item.id);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                      isActive ? segmentedActiveClass : `${mutedInkClass} hover:opacity-100`
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Desktop Utility Controls (Contents, Offline, Bookmark, View Options, Panel Toggle) */}
+            <div className="hidden lg:flex items-center gap-1 shrink-0 pl-1 border-l border-current/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarTab((prev) => (showSidebar ? prev : 'chapters'));
+                  setShowSidebar((prev) => !prev);
+                }}
+                className={`px-2 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  showSidebar ? 'bg-brand-600 text-white' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+                title="Table of Contents & Search"
+              >
+                <List className="w-4 h-4" />
+                <span>Contents</span>
+              </button>
+
+              {!isOnline ? (
+                <div className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-amber-600 dark:text-amber-400">
+                  <WifiOff className="w-3.5 h-3.5" />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (isCachedLocally) {
+                      setToastMessage('This book is already saved for offline reading.');
+                      setShowToast(true);
+                      setTimeout(() => setShowToast(false), 3000);
+                      return;
+                    }
+                    try {
+                      setToastMessage('Saving book for offline reading...');
+                      setShowToast(true);
+                      await downloadBook(book);
+                      const cachedUrl = await getCachedBookBlobUrl(book.id);
+                      if (cachedUrl) {
+                        setCachedBlobUrl(cachedUrl);
+                        setIsCachedLocally(true);
+                      }
+                      setToastMessage('Book successfully cached for offline reading!');
+                      setTimeout(() => setShowToast(false), 3500);
+                    } catch (e: any) {
+                      setToastMessage('Failed to cache book: ' + (e.message || 'Error'));
+                      setTimeout(() => setShowToast(false), 3500);
+                    }
+                  }}
+                  disabled={isDownloading(book.id)}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    isCachedLocally ? 'text-emerald-600 dark:text-emerald-400' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                  }`}
+                  title={isCachedLocally ? 'Downloaded for offline reading' : 'Save for offline reading'}
+                >
+                  {isDownloading(book.id) ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                  ) : isCachedLocally ? (
+                    <CheckCircle2 className="w-4 h-4" />
+                  ) : (
+                    <HardDriveDownload className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleBookmark}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isBookmarked ? 'text-brand-600 dark:text-brand-400' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+                title="Bookmark Current Location"
+              >
+                {isBookmarked ? <BookmarkIcon className="w-4 h-4 fill-current" /> : <BookmarkPlus className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsDesktopPanelOpen((prev) => !prev)}
+                className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                title={isDesktopPanelOpen ? 'Hide Study Inspector' : 'Show Study Inspector'}
+              >
+                {isDesktopPanelOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                data-settings-toggle="true"
+                onClick={() => setShowSettingsDropdown((prev) => !prev)}
+                className="p-1.5 rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                title="Reader Typography & View Mode"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Shared Reading Options Dropdown (next to Bookmark across Mobile, Tablet, and Desktop) */}
+        {showSettingsDropdown && (
+          <div
+            ref={settingsDropdownRef}
+            className={`absolute right-3 sm:right-5 top-full mt-2 w-72 max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-2xl shadow-2xl border p-4 flex flex-col gap-4 z-50 ${
+              theme === 'night'
+                ? 'bg-[#0F1318] border-[#1E262F] text-[#EDF2F4]'
+                : theme === 'slate'
+                ? 'bg-[#181F26] border-[#2A3540] text-[#E6ECF1]'
+                : 'bg-white border-[#E5E0D5] text-[#182026]'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider opacity-60">Reading Options</span>
+              <button type="button" onClick={() => setShowSettingsDropdown(false)} className="p-1 opacity-60 hover:opacity-100 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium opacity-60 mb-1.5">Theme</div>
+              <div className={`grid grid-cols-4 gap-1 p-1 rounded-xl border ${segmentedShellClass}`}>
+                {(
+                  [
+                    { id: 'light', label: 'Light', icon: 'sun' },
+                    { id: 'paper', label: 'Paper', icon: 'paper-dot' },
+                    { id: 'slate', label: 'Slate', icon: 'moon' },
+                    { id: 'night', label: 'Night', icon: 'night-dot' },
+                  ] as const
+                ).map((t) => {
+                  const active = theme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setTheme(t.id);
+                        triggerCapsuleFeedback({ pitch: 600, volume: 0.14, hapticDuration: 10 });
+                      }}
+                      className={`py-1.5 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-all cursor-pointer ${
+                        active ? segmentedActiveClass : `${mutedInkClass} hover:opacity-100`
+                      }`}
+                    >
+                      {t.icon === 'sun' && <Sun className="w-3 h-3 shrink-0" />}
+                      {t.icon === 'paper-dot' && (
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#D7CEBC] border border-black/15 inline-block shrink-0" />
+                      )}
+                      {t.icon === 'moon' && <Moon className="w-3 h-3 shrink-0" />}
+                      {t.icon === 'night-dot' && (
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#090C10] border border-white/25 inline-block shrink-0" />
+                      )}
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {book.fileUrl && (
+              <div>
+                <div className="text-xs font-medium opacity-60 mb-1.5">Document Format</div>
+                <div className={`flex items-center p-1 rounded-xl border ${segmentedShellClass}`}>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchFormat('epub')}
+                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${activeFormat === 'epub' ? segmentedActiveClass : 'opacity-70'}`}
+                  >
+                    EPUB 3
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchFormat('pdf')}
+                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${activeFormat === 'pdf' ? segmentedActiveClass : 'opacity-70'}`}
+                  >
+                    PDF
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="text-xs font-medium opacity-60 mb-1.5">Page Layout</div>
+              <div className={`flex items-center p-1 rounded-xl border ${segmentedShellClass}`}>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('slide')}
+                  className={`flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${viewMode === 'slide' ? segmentedActiveClass : 'opacity-70'}`}
+                >
+                  Slide
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('scroll')}
+                  className={`flex-1 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${viewMode === 'scroll' ? segmentedActiveClass : 'opacity-70'}`}
+                >
+                  Scroll
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium opacity-60 mb-1.5">Text Size</div>
+              <div className={`flex items-center gap-1 p-1 rounded-xl border ${segmentedShellClass}`}>
+                <button
+                  type="button"
+                  onClick={() => stepFontSize(-1)}
+                  disabled={fontSize === 'sm'}
+                  className="flex-1 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40"
+                >
+                  A-
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFontSize('base')}
+                  className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${fontSize === 'base' ? segmentedActiveClass : 'opacity-70'}`}
+                >
+                  A
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepFontSize(1)}
+                  disabled={fontSize === 'xl'}
+                  className="flex-1 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-40"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium opacity-60 mb-1.5">Font Style</div>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setFontFamily('serif')} className={`flex-1 py-1.5 text-xs font-serif rounded-lg border cursor-pointer ${fontFamily === 'serif' ? 'border-brand-500 bg-brand-500/10 text-brand-600 dark:text-brand-400 font-semibold' : hairlineClass}`}>Serif</button>
+                <button type="button" onClick={() => setFontFamily('sans')} className={`flex-1 py-1.5 text-xs font-sans rounded-lg border cursor-pointer ${fontFamily === 'sans' ? 'border-brand-500 bg-brand-500/10 text-brand-600 dark:text-brand-400 font-semibold' : hairlineClass}`}>Sans-Serif</button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowHighlights(!showHighlights)}
+              className="flex items-center justify-between w-full py-1 cursor-pointer"
+            >
+              <span className="text-xs font-medium">Show Highlights</span>
+              <div className={`w-9 h-5 rounded-full transition-colors flex items-center px-0.5 ${showHighlights ? 'bg-brand-500' : 'bg-stone-300 dark:bg-stone-700'}`}>
+                <div className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${showHighlights ? 'translate-x-4' : 'translate-x-0'}`} />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleListen}
+              className={`w-full py-2 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${hairlineClass} hover:bg-black/5 dark:hover:bg-white/10`}
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              {readerMode === 'listen' && isSpeaking ? 'Stop Read Aloud' : 'Read Aloud (Audio)'}
+            </button>
+
+            {onOpenStudyStudio && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettingsDropdown(false);
+                  onOpenStudyStudio();
+                }}
+                className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-brand-600 dark:text-brand-400 hover:bg-brand-500/10 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <span>Open Study Studio</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      </header>
+
+      {/* Main Split Workspace: Left TOC Drawer + Center Reading Canvas + Right Study Inspector (lg+) */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Left-Hand Unified Canonical TOC, Search & Bookmarks Drawer */}
         {showSidebar && (
           <aside
-            className={`fixed right-0 top-16 bottom-0 w-80 max-w-[90vw] z-40 border-l flex flex-col font-sans shadow-2xl ${
-              theme === 'dark'
-                ? 'bg-[#161618] border-white/10 text-[#EDEDED]'
-                : theme === 'amoled'
-                ? 'bg-[#080808] border-stone-800 text-[#E5E5EA]'
-                : 'bg-[#F8F3E6] border-stone-300/70 text-[#2C2925]'
+            className={`fixed lg:static left-0 top-14 lg:top-0 bottom-0 w-72 sm:w-80 max-w-[88vw] z-40 border-r flex flex-col font-sans shadow-xl lg:shadow-none shrink-0 ${
+              theme === 'night'
+                ? 'bg-[#0F1318] border-[#1E262F] text-[#EDF2F4]'
+                : theme === 'slate'
+                ? 'bg-[#181F26] border-[#2A3540] text-[#E6ECF1]'
+                : theme === 'light'
+                ? 'bg-[#F5F3EE] border-[#E5E0D5] text-[#182026]'
+                : 'bg-[#F3EFE4] border-[#E3DCCD] text-[#1B1A17]'
             }`}
           >
             <div className="flex items-center justify-between px-4 py-3 border-b border-current/10">
@@ -1796,7 +1791,7 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 pb-28 space-y-3">
+            <div className="flex-1 overflow-y-auto p-4 pb-20 space-y-3">
               {sidebarTab === 'chapters' && (
                 canonicalChapters.length === 0 ? (
                   <div className="text-xs opacity-70 py-8 text-center space-y-2">
@@ -1989,440 +1984,521 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
             </div>
           </aside>
         )}
-      </div>
 
-      {/* Smooth linear fade gradient so page text scrolling beneath dock fades out cleanly (Reference: file 1000052645.jpg) */}
-      <div 
-        className={`pointer-events-none fixed bottom-0 inset-x-0 h-36 z-30 transition-colors duration-300 ${
-          theme === 'dark' 
-            ? 'bg-gradient-to-t from-[#121212] via-[#121212]/85 to-transparent' 
-            : theme === 'amoled' 
-              ? 'bg-gradient-to-t from-black via-black/90 to-transparent' 
-              : 'bg-gradient-to-t from-[#F4ECD8] via-[#F4ECD8]/85 to-transparent'
-        }`} 
-      />
-
-      {/* Floating Liquid Glass Bottom Control Dock & Page Progress Indicator */}
-      <div className="fixed bottom-4 sm:bottom-6 inset-x-0 z-40 flex flex-col items-center justify-center pointer-events-none px-4 gap-2">
-        {/* Minimalist Page Progress Indicator */}
-        <motion.div 
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="text-[11px] font-mono tracking-widest px-3 py-1 rounded-full liquid-glass-card text-stone-600 dark:text-stone-300 pointer-events-auto select-none shadow-sm"
+        {/* Center Reading Canvas */}
+        <main
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onDoubleClick={handleDoubleClick}
+          className={`flex-1 min-w-0 flex flex-col overflow-hidden relative transition-colors duration-250 ${themeClasses[theme]}`}
         >
-          {numPages ? `${pageNumber} of ${numPages}` : `Chapter 1 • 6 of 1049`}
-        </motion.div>
-
-        {/* Floating Capsule Bar Dock */}
-        <div className="relative pointer-events-auto">
-          <div className="absolute -inset-1 bg-gradient-to-r from-brand-500/10 via-purple-500/10 to-indigo-500/10 rounded-full blur-lg opacity-60 pointer-events-none" />
-
-          <motion.div 
-            initial={{ y: 40, opacity: 0, scale: 0.95 }}
-            animate={{ y: 0, opacity: 1, scale: 1 }}
-            transition={{ type: 'spring', stiffness: 350, damping: 25 }}
-            className="relative flex items-center gap-2 sm:gap-3 px-3 py-1.5 liquid-glass-dock rounded-full select-none"
-          >
-            {/* Specular rim light */}
-            <div className="absolute top-0 inset-x-4 h-[1px] bg-gradient-to-r from-transparent via-white/80 dark:via-white/30 to-transparent pointer-events-none rounded-full" />
-
-            {/* 1. Digital Clock Display inside dark circular/capsule tag */}
-            <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-stone-900/90 text-stone-100 dark:bg-black/90 dark:text-stone-200 text-xs font-mono font-medium shadow-inner">
-              <Clock className="w-3 h-3 text-stone-400" />
-              <span>{currentTime}</span>
-            </div>
-
-            {/* 2. Mode Selector Segment ("Read" and "Listen") */}
-            <div className="flex items-center p-0.5 rounded-full bg-black/5 dark:bg-white/5 border border-black/5 dark:border-white/10 relative">
-              <button
-                onClick={() => {
-                  triggerCapsuleFeedback({ pitch: 540, volume: 0.16, hapticDuration: 12 });
-                  if (readerMode !== 'read') handleToggleListen();
-                }}
-                className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer select-none ${
-                  readerMode === 'read' ? 'text-brand-700 dark:text-brand-300 font-semibold' : 'text-stone-600 dark:text-stone-400 hover:text-stone-900'
-                }`}
-              >
-                {readerMode === 'read' && (
-                  <motion.div
-                    layoutId="activeReaderModePill"
-                    className="absolute inset-0 liquid-glass-pill rounded-full"
-                    transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-                  />
-                )}
-                <span className="relative z-10 flex items-center gap-1">
-                  <BookOpen className="w-3.5 h-3.5" />
-                  Read
-                </span>
-              </button>
-
-              <button
-                onClick={() => {
-                  triggerCapsuleFeedback({ pitch: 620, volume: 0.16, hapticDuration: 12 });
-                  if (readerMode !== 'listen') handleToggleListen();
-                }}
-                className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer select-none ${
-                  readerMode === 'listen' ? 'text-brand-700 dark:text-brand-300 font-semibold' : 'text-stone-600 dark:text-stone-400 hover:text-stone-900'
-                }`}
-              >
-                {readerMode === 'listen' && (
-                  <motion.div
-                    layoutId="activeReaderModePill"
-                    className="absolute inset-0 liquid-glass-pill rounded-full"
-                    transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-                  />
-                )}
-                <span className="relative z-10 flex items-center gap-1">
-                  <Headphones className={`w-3.5 h-3.5 ${isSpeaking ? 'text-brand-500 animate-bounce' : ''}`} />
-                  Listen
-                </span>
-              </button>
-            </div>
-
-            {/* 3. Brightness/Theme Quick Button */}
-            <button
-              onClick={handleCycleTheme}
-              className="p-2 rounded-full liquid-glass-card hover:scale-105 active:scale-95 text-stone-700 dark:text-stone-200 transition-all cursor-pointer shadow-sm border border-white/50 dark:border-white/10"
-              title={`Theme: ${theme.toUpperCase()} (Click to toggle)`}
-            >
-              <Sun className="w-3.5 h-3.5" />
-            </button>
-
-            {/* 4. Typography Controller (Tt Icon) */}
-            <button
-              onClick={() => {
-                triggerCapsuleFeedback({ pitch: 650, volume: 0.14, hapticDuration: 10 });
-                setShowSettingsDropdown(prev => !prev);
+          {book && activeFormat === 'epub' ? (
+            <EpubReader
+              book={book}
+              sourceUrl={
+                (isNativeEpub && cachedBlobUrl) ||
+                (book.fileUrl && book.fileUrl.startsWith('http') && isNativeEpub
+                  ? book.fileUrl
+                  : `/api/books/${encodeURIComponent(book.id)}/epub`)
+              }
+              theme={theme}
+              fontSize={fontSize}
+              fontFamily={fontFamily}
+              isCachedLocally={isCachedLocally}
+              renderTextWithHighlights={renderTextWithHighlights}
+              canonicalChapters={canonicalChapters}
+              externalChapterHref={epubNavigation?.href}
+              externalAnchor={epubNavigation?.anchor}
+              navigationToken={epubNavigation?.token}
+              onFallbackToPdf={() => setActiveFormat('pdf')}
+              onChapterProgress={(idx, total, chapterTitle, chapterHref) => {
+                setActiveEpubHref(chapterHref);
+                setActiveEpubTitle(chapterTitle);
+                setNumPages(total);
+                const matchingChapter = canonicalChapters.find(
+                  (c) => c.epubHref.toLowerCase() === chapterHref.replace(/^OEBPS\//i, '').toLowerCase()
+                );
+                if (matchingChapter?.pdfPageStart) {
+                  setPageNumber(matchingChapter.pdfPageStart);
+                } else {
+                  setPageNumber(idx + 1);
+                }
+                if (total > 0) {
+                  const pct = Math.min(100, Math.round(((idx + 1) / total) * 100));
+                  setReadingProgress(pct);
+                  onUpdateProgressRef.current?.(book.id, pct);
+                }
               }}
-              className="w-8 h-8 rounded-full liquid-glass-card hover:scale-105 active:scale-95 text-stone-700 dark:text-stone-200 transition-all cursor-pointer shadow-sm border border-white/50 dark:border-white/10 flex items-center justify-center font-serif font-bold text-xs"
-              title="Typography & Text Settings (Tt)"
+            />
+          ) : book ? (
+            <div
+              ref={pdfContainerRef}
+              className="flex-1 h-full overflow-y-auto flex justify-center pb-20 lg:pb-12 pt-4 px-3 sm:px-6 transition-colors duration-250"
             >
-              <span className="font-serif font-bold text-xs tracking-tight">Tt</span>
-            </button>
-          </motion.div>
-        </div>
-      </div>
-
-      {/* Contextual Text Selection Menu (Liquid Glass Card Overlay - Reference: file 1000052646.jpg) */}
-      {selectionRange && (
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.92, y: 10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.92 }}
-          transition={{ type: 'spring', stiffness: 450, damping: 26 }}
-          className="fixed z-50 liquid-glass-dock text-stone-800 dark:text-stone-100 rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.25)] flex flex-col font-sans w-64 overflow-hidden border border-white/70 dark:border-white/15"
-          style={{
-            left: `${selectionRange.x}px`,
-            top: `${selectionRange.y}px`,
-          }}
-        >
-          {/* Top specular reflection line */}
-          <div className="absolute top-0 inset-x-4 h-[1px] bg-gradient-to-r from-transparent via-white/90 to-transparent pointer-events-none" />
-
-          {/* Quick Horizontal Action Row (Top: Note, Highlight, Copy) */}
-          <div className="flex items-center justify-around px-3 py-2.5 border-b border-stone-200/50 dark:border-stone-700/50 bg-white/40 dark:bg-black/20">
-            {/* 1. [Note] */}
-            <button 
-              onClick={() => {
-                triggerCapsuleFeedback({ pitch: 600, volume: 0.15, hapticDuration: 12 });
-                setNoteDraftSnippet(selectionRange.text);
-                setNoteDraftText('');
-                setNoteComposerOpen(true);
-                setSelectionRange(null);
-              }}
-              className="flex flex-col items-center gap-1 hover:scale-105 active:scale-95 transition-transform cursor-pointer"
-              title="Create Study Note"
-            >
-              <FileText className="w-4 h-4 text-stone-600 dark:text-stone-300" />
-              <span className="text-[9px] font-medium text-stone-500 dark:text-stone-400">Note</span>
-            </button>
-
-            {/* 2. [Highlight] with circular multi-color wheel indicator */}
-            <div className="relative group flex flex-col items-center gap-1 hover:scale-105 transition-transform cursor-pointer">
-              <div className="w-4.5 h-4.5 rounded-full border-2 border-stone-300 dark:border-stone-600 overflow-hidden relative shadow-sm" title="Highlight">
-                <div className="absolute inset-0 bg-gradient-to-tr from-yellow-300 via-pink-400 to-sky-400 animate-pulse"></div>
-              </div>
-              <span className="text-[9px] font-medium text-stone-500 dark:text-stone-400">Highlight</span>
-              <div className="absolute top-11 flex gap-2 opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl p-2 rounded-full shadow-2xl border border-white/80 dark:border-slate-700 z-50">
-                <button
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { addHighlight(selectionRange.text, 'yellow'); setSelectionRange(null); window.getSelection()?.removeAllRanges(); }}
-                  className="w-5 h-5 rounded-full bg-yellow-400 hover:scale-125 transition-transform shadow-inner cursor-pointer"
-                  title="Yellow Highlight"
-                />
-                <button
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { addHighlight(selectionRange.text, 'green'); setSelectionRange(null); window.getSelection()?.removeAllRanges(); }}
-                  className="w-5 h-5 rounded-full bg-emerald-400 hover:scale-125 transition-transform shadow-inner cursor-pointer"
-                  title="Green Highlight"
-                />
-                <button
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { addHighlight(selectionRange.text, 'pink'); setSelectionRange(null); window.getSelection()?.removeAllRanges(); }}
-                  className="w-5 h-5 rounded-full bg-pink-400 hover:scale-125 transition-transform shadow-inner cursor-pointer"
-                  title="Pink Highlight"
-                />
-              </div>
-            </div>
-
-            {/* 3. [Copy] */}
-            <button 
-              onClick={() => {
-                navigator.clipboard.writeText(selectionRange.text);
-                setToastMessage('Text copied to clipboard');
-                setShowToast(true);
-                setSelectionRange(null);
-                setTimeout(() => setShowToast(false), 2000);
-              }}
-              className="flex flex-col items-center gap-1 hover:scale-105 active:scale-95 transition-transform cursor-pointer"
-              title="Copy highlighted text"
-            >
-              <Copy className="w-4 h-4 text-stone-600 dark:text-stone-300" />
-              <span className="text-[9px] font-medium text-stone-500 dark:text-stone-400">Copy</span>
-            </button>
-          </div>
-
-          {/* Vertical Feature List (Bottom) */}
-          <div className="flex flex-col py-1">
-            {/* Translate (preserves in-book context) */}
-            <button 
-              onClick={() => {
-                const textToTranslate = selectionRange.text;
-                setAiHoverSelectedText(`Translate this excerpt from ${book.title} and explain its meaning in context: "${textToTranslate}"`);
-                setIsAiHoverOpen(true);
-                setSelectionRange(null);
-                triggerCapsuleFeedback({ pitch: 640, volume: 0.14, hapticDuration: 12 });
-              }}
-              className="flex items-center gap-2.5 px-4 py-2 hover:bg-black/5 dark:hover:bg-white/5 text-xs sm:text-sm font-medium text-stone-700 dark:text-stone-200 transition-colors text-left w-full cursor-pointer"
-            >
-              <span className="text-stone-400 text-xs font-serif italic">A文</span>
-              <span>Translate</span>
-            </button>
-
-            {/* Dictionary (context-aware terminology) */}
-            <button 
-              onClick={() => {
-                handleOpenDictionary(selectionRange.text, selectionRange.x, selectionRange.y);
-              }}
-              className="flex items-center justify-between px-4 py-2 hover:bg-brand-50/50 dark:hover:bg-brand-950/40 text-xs sm:text-sm font-semibold text-brand-700 dark:text-brand-300 transition-colors text-left w-full cursor-pointer group"
-            >
-              <div className="flex items-center gap-2.5">
-                <BookOpen className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
-                <span>Dictionary</span>
-              </div>
-              <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 border border-brand-300/60 dark:border-brand-700/60 group-hover:scale-105 transition-transform">
-                Context
-              </span>
-            </button>
-
-            {/* Share */}
-            <button 
-              onClick={() => {
-                handleOpenQuoteCard(selectionRange.text);
-              }}
-              className="flex items-center justify-between px-4 py-2 hover:bg-black/5 dark:hover:bg-white/5 text-xs sm:text-sm font-medium text-stone-700 dark:text-stone-200 transition-colors text-left w-full cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5">
-                <Share className="w-3.5 h-3.5 text-stone-400" />
-                <span>Share</span>
-              </div>
-              <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 border border-stone-200 dark:border-stone-700">
-                Card
-              </span>
-            </button>
-          </div>
-          
-          {/* Edu AI Assistant Premium Portal */}
-          <div className="border-t border-stone-200/60 dark:border-stone-700/60 bg-gradient-to-r from-brand-500/10 via-purple-500/10 to-indigo-500/10 p-1.5">
-            <button 
-              onClick={() => { 
-                setAiHoverSelectedText(selectionRange.text);
-                setIsAiHoverOpen(true);
-                setSelectionRange(null);
-                triggerCapsuleFeedback({ pitch: 680, volume: 0.16, hapticDuration: 14 });
-              }}
-              className="flex items-center justify-between w-full px-3 py-2 liquid-glass-pill hover:scale-[1.02] active:scale-95 rounded-2xl transition-all cursor-pointer shadow-sm"
-              title="Ask Sage AI tutor about this text directly inside reader"
-            >
-              <div className="flex items-center gap-2 text-xs font-semibold text-brand-700 dark:text-brand-300">
-                <Sparkles className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400 animate-pulse" />
-                Edu AI Assistant
-              </div>
-              <span className="text-[9px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded-full bg-brand-500/20 text-brand-700 dark:text-brand-300 border border-brand-500/30">Ask Sage</span>
-            </button>
-          </div>
-        </motion.div>
-      )}
-
-      {/* Smart Note Scratchpad Modal with Floating Text Editor Toolbar (Reference: 1000052647.jpg) */}
-      <AnimatePresence>
-        {noteComposerOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95, y: 15 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className={`w-full max-w-lg rounded-3xl p-5 sm:p-6 shadow-2xl border flex flex-col gap-4 relative overflow-hidden backdrop-blur-2xl ${
-                theme === 'dark' 
-                  ? 'bg-[#1C1C1E]/95 border-[#2C2C2E] text-stone-100 shadow-[0_25px_60px_rgba(0,0,0,0.8)]' 
-                  : theme === 'amoled' 
-                    ? 'bg-black/95 border-stone-800 text-stone-100 shadow-[0_25px_60px_rgba(0,0,0,0.95)]' 
-                    : 'bg-white/95 border-stone-200 text-stone-900 shadow-2xl'
-              }`}
-            >
-              {/* Header */}
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-full bg-brand-500/15 text-brand-600 dark:text-brand-400 flex items-center justify-center font-serif font-bold text-sm">
-                    N
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold">Study Note & Annotation</h3>
-                    <p className="text-[11px] opacity-60 truncate max-w-[240px]">{book.title}</p>
+              {!cachedBlobUrl && !allowSummaryFallback && binaryAvailability === 'checking' ? (
+                <div className={`flex flex-col items-center justify-center p-20 font-sans ${mutedInkClass}`}>
+                  <div className="w-8 h-8 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mb-4" />
+                  Checking cloud storage...
+                </div>
+              ) : !cachedBlobUrl && !allowSummaryFallback && binaryAvailability === 'missing' ? (
+                <div className="flex flex-col items-center justify-center p-8 sm:p-16 max-w-md text-center font-sans">
+                  <FileText className="w-12 h-12 mb-4 text-amber-500 opacity-80" />
+                  <p className="font-semibold text-base mb-1.5">
+                    Source textbook file not found in cloud storage
+                  </p>
+                  <p className={`text-xs leading-relaxed ${mutedInkClass}`}>
+                    The catalog entry for &ldquo;{book.title}&rdquo; exists ({book.fileUrl || book.id}), but its PDF binary was never stored in Backblaze B2 (Edu-AI-Cloud) or Supabase Storage. Re-attach the PDF in the Admin Dashboard to restore the full book.
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPdfLoadError(null);
+                        setAllowSummaryFallback(true);
+                      }}
+                      className="px-3.5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      Open Quick Syllabus Summary
+                    </button>
                   </div>
                 </div>
-                <button 
-                  onClick={() => setNoteComposerOpen(false)}
-                  className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 opacity-70 hover:opacity-100 transition-colors cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              ) : (
+              <Document
+                file={
+                  cachedBlobUrl ||
+                  ((book.fileUrl && book.fileUrl.startsWith('http'))
+                    ? book.fileUrl
+                    : `/api/download?key=${encodeURIComponent(book.fileUrl || book.id)}${allowSummaryFallback ? '&fallback=summary' : ''}`)
+                }
+                onLoadSuccess={(doc) => {
+                  setPdfLoadError(null);
+                  onDocumentLoadSuccess(doc);
+                }}
+                onItemClick={({ pageNumber }) => setPageNumber(pageNumber)}
+                onLoadError={(error) => {
+                  console.warn('Document load error caught gracefully:', error.message);
+                  setPdfLoadError(error.message || 'Missing or unreadable PDF');
+                }}
+                loading={
+                  <div className={`flex flex-col items-center justify-center p-20 font-sans ${mutedInkClass}`}>
+                    <div className="w-8 h-8 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mb-4" />
+                    {cachedBlobUrl ? 'Loading offline document...' : 'Loading document...'}
+                  </div>
+                }
+                error={
+                  <div className="flex flex-col items-center justify-center p-8 sm:p-16 max-w-md text-center font-sans">
+                    <FileText className="w-12 h-12 mb-4 text-amber-500 opacity-80" />
+                    <p className="font-semibold text-base mb-1.5">
+                      Source textbook file not found in cloud storage
+                    </p>
+                    <p className={`text-xs leading-relaxed ${mutedInkClass}`}>
+                      The catalog entry for &ldquo;{book.title}&rdquo; exists ({book.fileUrl || book.id}), but its PDF binary was never stored in Backblaze B2 (Edu-AI-Cloud) or Supabase Storage. Re-attach the PDF in the Admin Dashboard to restore the full book.
+                    </p>
+                    {pdfLoadError && (
+                      <p className="mt-2 font-mono text-[10px] opacity-60 break-all">{pdfLoadError}</p>
+                    )}
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      {!allowSummaryFallback && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPdfLoadError(null);
+                            setAllowSummaryFallback(true);
+                          }}
+                          className="px-3.5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Open Quick Syllabus Summary
+                        </button>
+                      )}
+                      <DownloadFallback book={book} />
+                    </div>
+                  </div>
+                }
+              >
+                {viewMode === 'scroll' ? (
+                  <div className="flex flex-col items-center gap-6 py-4">
+                    {Array.from(new Array(numPages || 0), (_el, index) => (
+                      <div
+                        key={`page_${index + 1}`}
+                        data-page-number={index + 1}
+                        className={`relative shadow-md rounded-sm overflow-hidden bg-white transition-all duration-300 ${
+                          isDarkTheme ? 'invert-[0.92] hue-rotate-180 brightness-95' : ''
+                        }`}
+                      >
+                        <Page
+                          pageNumber={index + 1}
+                          width={pdfPageRenderWidth}
+                          scale={fontSize === 'sm' ? 0.9 : fontSize === 'base' ? 1.0 : fontSize === 'lg' ? 1.08 : 1.18}
+                          renderTextLayer={true}
+                          renderAnnotationLayer={showHighlights}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={pageNumber}
+                      initial={{ opacity: 0, x: 16 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      exit={{ opacity: 0, x: -16 }}
+                      transition={{ duration: 0.18 }}
+                      className="relative group inline-block my-4"
+                    >
+                      <div className={`shadow-md rounded-sm overflow-hidden bg-white transition-all duration-300 ${
+                        isDarkTheme ? 'invert-[0.92] hue-rotate-180 brightness-95' : ''
+                      }`}>
+                        <Page
+                          pageNumber={pageNumber}
+                          width={pdfPageRenderWidth}
+                          scale={fontSize === 'sm' ? 0.9 : fontSize === 'base' ? 1.0 : fontSize === 'lg' ? 1.08 : 1.18}
+                          renderTextLayer={true}
+                          renderAnnotationLayer={showHighlights}
+                        />
+                      </div>
 
-              {/* Excerpt Reference Card */}
-              {noteDraftSnippet && (
-                <div className={`p-3 rounded-2xl border text-xs italic ${
-                  theme === 'dark' 
-                    ? 'bg-[#2C2C2E]/60 border-stone-700/60 text-stone-300' 
-                    : theme === 'amoled' 
-                      ? 'bg-stone-900/60 border-stone-800 text-stone-300' 
-                      : 'bg-stone-100/80 border-stone-200 text-stone-700'
-                }`}>
-                  <span className="font-semibold text-brand-600 dark:text-brand-400 not-italic mr-1.5">Excerpt:</span>
-                  "{noteDraftSnippet.slice(0, 180)}{noteDraftSnippet.length > 180 ? '...' : ''}"
-                </div>
+                      {pageNumber > 1 && (
+                        <button
+                          type="button"
+                          onClick={goToPrevPage}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 bg-white/90 hover:bg-white dark:bg-slate-800/90 dark:hover:bg-slate-700 rounded-full shadow-lg z-20 transition-all opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                          aria-label="Previous page"
+                        >
+                          <ChevronLeft className="w-5 h-5 text-stone-700 dark:text-stone-300" />
+                        </button>
+                      )}
+                      {pageNumber < (numPages || 1) && (
+                        <button
+                          type="button"
+                          onClick={goToNextPage}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 bg-white/90 hover:bg-white dark:bg-slate-800/90 dark:hover:bg-slate-700 rounded-full shadow-lg z-20 transition-all opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                          aria-label="Next page"
+                        >
+                          <ChevronRight className="w-5 h-5 text-stone-700 dark:text-stone-300" />
+                        </button>
+                      )}
+                    </motion.div>
+                  </AnimatePresence>
+                )}
+              </Document>
               )}
-
-              {/* Floating Text Editor Toolbar (Anchored directly over editing zone) */}
-              <div className="flex justify-center -mb-2">
-                <FloatingEditorToolbar
-                  currentStyle={noteStyle}
-                  onStyleChange={setNoteStyle}
-                  alignment={noteAlign}
-                  onAlignmentChange={setNoteAlign}
-                  isBold={noteBold}
-                  onToggleBold={() => setNoteBold(b => !b)}
-                  isItalic={noteItalic}
-                  onToggleItalic={() => setNoteItalic(i => !i)}
-                  onActionTrigger={() => {
-                    if ('speechSynthesis' in window && noteDraftText) {
-                      window.speechSynthesis.cancel();
-                      window.speechSynthesis.speak(new SpeechSynthesisUtterance(noteDraftText));
-                    }
-                  }}
-                  actionTooltip="Listen to Note Audio"
-                />
-              </div>
-
-              {/* Textarea Editing Zone */}
-              <div className="relative">
-                <textarea
-                  value={noteDraftText}
-                  onChange={(e) => setNoteDraftText(e.target.value)}
-                  placeholder="Capture concepts, formulas, or personal takeaways from this chapter..."
-                  rows={4}
-                  style={{ textAlign: noteAlign }}
-                  className={`w-full p-4 rounded-2xl resize-none outline-none border transition-colors ${
-                    noteBold ? 'font-bold' : ''
-                  } ${noteItalic ? 'italic' : ''} ${
-                    noteStyle === 'Style 01' 
-                      ? 'font-serif text-sm leading-relaxed' 
-                      : noteStyle === 'Style 02' 
-                        ? 'font-sans font-bold text-base' 
-                        : noteStyle === 'Style 03' 
-                          ? 'font-serif italic text-sm border-l-4 border-brand-500' 
-                          : 'font-mono text-xs'
-                  } ${
-                    theme === 'dark' 
-                      ? 'bg-[#2C2C2E]/40 border-stone-700/60 text-stone-100 focus:border-brand-500' 
-                      : theme === 'amoled' 
-                        ? 'bg-stone-900/40 border-stone-800 text-stone-100 focus:border-brand-500' 
-                        : 'bg-white border-stone-200 text-stone-900 focus:border-brand-500'
-                  }`}
-                />
-              </div>
-
-              {/* Modal Actions */}
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[11px] opacity-60">Syncs to your Study Workspace</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setNoteComposerOpen(false)}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-full opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            </div>
+          ) : (
+            <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-5 py-8 sm:px-10 sm:py-10 pb-24 transition-colors duration-250">
+              <div className="max-w-2xl mx-auto space-y-6">
+                <h2 className="text-xl sm:text-2xl font-display font-bold tracking-tight">
+                  {activeChapterOrUnit}
+                </h2>
+                <div className={`space-y-5 ${fontSizeClasses[fontSize]}`}>
+                  <p>
+                    {renderTextWithHighlights(
+                      book.description ||
+                        `This study guide introduces the core concepts, formulas, and curriculum objectives for ${book.title}.`
+                    )}
+                  </p>
+                  <div
+                    className={`p-5 rounded-xl leading-relaxed ${
+                      isDarkTheme
+                        ? 'bg-[#212A33] text-[#E6ECF1] border border-[#2E3A46]'
+                        : theme === 'light'
+                        ? 'bg-[#FEF7E5] text-[#182026] border border-[#F2E2B8]'
+                        : 'bg-[#F8E8C1] text-[#1B1A17] border border-[#EAD5A3]'
+                    }`}
                   >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={() => {
-                      const noteText = noteDraftText.trim() || noteDraftSnippet;
-                      if (!noteText) return;
-                      const storedNotes = (() => {
-                        try { return JSON.parse(localStorage.getItem('workspace_notes') || '[]'); } catch { return []; }
-                      })();
-                      const newNote = {
-                        id: crypto.randomUUID(),
-                        bookId: book.id,
-                        bookTitle: book.title,
-                        snippet: noteDraftSnippet,
-                        note: noteDraftText.trim(),
-                        style: noteStyle,
-                        createdAt: new Date().toISOString()
-                      };
-                      storedNotes.unshift(newNote);
-                      try { localStorage.setItem('workspace_notes', JSON.stringify(storedNotes)); } catch {}
-                      triggerCapsuleFeedback({ pitch: 720, volume: 0.18, hapticDuration: 14 });
-                      setToastMessage('Note saved to Study Workspace!');
-                      setShowToast(true);
-                      setNoteComposerOpen(false);
-                      setTimeout(() => setShowToast(false), 3000);
-                    }}
-                    className="px-4 py-2 bg-brand-600 hover:bg-brand-500 text-white rounded-full text-xs font-semibold shadow-md shadow-brand-500/25 transition-all cursor-pointer hover:scale-105 active:scale-95"
-                  >
-                    Save Note
-                  </button>
+                    {renderTextWithHighlights(
+                      book.aiInsights?.[0] ||
+                        `Select any sentence in this book to ask Sage AI Tutor, look up technical definitions in Dictionary, translate into Swahili or another study language, or save a Study Note.`
+                    )}
+                  </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Compact Mobile Bottom Study Bar (< sm; on sm..lg these live at the top) */}
+          <div
+            className={`sm:hidden border-t px-3 py-2 flex items-center justify-between gap-2 shrink-0 font-sans z-30 ${topBarBgClass}`}
+          >
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'sage', label: 'Sage AI', icon: MessageSquareText },
+                  { id: 'dictionary', label: 'Dictionary', icon: BookOpen },
+                  { id: 'translate', label: 'Translate', icon: Languages },
+                  { id: 'notes', label: `Notes (${totalBookNotesCount})`, icon: BookmarkIcon },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const isActive = isMobilePanelOpen && activeStudyTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => openStudyInspectorTab(item.id)}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      isActive
+                        ? 'bg-brand-600 text-white'
+                        : 'hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {numPages && (
+              <span className={`text-[11px] font-mono tabular-nums shrink-0 ${mutedInkClass}`}>
+                {pageNumber}/{numPages}
+              </span>
+            )}
+          </div>
+        </main>
+
+        {/* Desktop Right-Hand Docked Study Inspector (lg+, Screenshot 1 Exact Locality) */}
+        {isDesktopPanelOpen && (
+          <div className="hidden lg:flex lg:w-[370px] xl:w-[410px] shrink-0 border-l border-current/10 min-h-0">
+            <ReaderStudyPanel
+              book={book}
+              pageNumber={pageNumber}
+              numPages={numPages}
+              theme={theme}
+              activeTab={activeStudyTab}
+              onTabChange={setActiveStudyTab}
+              user={user}
+              onOpenFullAi={onOpenAi}
+              aiSelectedText={aiHoverSelectedText}
+              aiAutoSubmitTrigger={aiAutoSubmitTrigger}
+              onClearAiSelectedText={() => setAiHoverSelectedText(null)}
+              dictionaryRequest={dictionaryRequest}
+              translateRequest={translateRequest}
+              noteRequest={noteRequest}
+              notes={bookNotes}
+              highlights={highlights}
+              onSaveNote={handleSaveBookNote}
+              onDeleteNote={handleDeleteBookNote}
+              onDeleteHighlight={deleteHighlight}
+              onJumpToPage={jumpToPdfPage}
+              onAskSageAboutTerm={(prompt) => {
+                setAiHoverSelectedText(prompt);
+                setAiAutoSubmitTrigger(Date.now());
+              }}
+              onNotify={(msg) => {
+                setToastMessage(msg);
+                setShowToast(true);
+                setTimeout(() => setShowToast(false), 2600);
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Mobile & Tablet Slide-Up Study Inspector Sheet (< lg) */}
+      <AnimatePresence>
+        {isMobilePanelOpen && (
+          <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/45 backdrop-blur-xs">
+            <div className="flex-1" onClick={() => setIsMobilePanelOpen(false)} />
+            <motion.div
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 32 }}
+              className="h-[78dvh] w-full rounded-t-2xl overflow-hidden shadow-2xl border-t border-current/15 flex flex-col"
+            >
+              <ReaderStudyPanel
+                book={book}
+                pageNumber={pageNumber}
+                numPages={numPages}
+                theme={theme}
+                activeTab={activeStudyTab}
+                onTabChange={setActiveStudyTab}
+                user={user}
+                onOpenFullAi={onOpenAi}
+                aiSelectedText={aiHoverSelectedText}
+                aiAutoSubmitTrigger={aiAutoSubmitTrigger}
+                onClearAiSelectedText={() => setAiHoverSelectedText(null)}
+                dictionaryRequest={dictionaryRequest}
+                translateRequest={translateRequest}
+                noteRequest={noteRequest}
+                notes={bookNotes}
+                highlights={highlights}
+                onSaveNote={handleSaveBookNote}
+                onDeleteNote={handleDeleteBookNote}
+                onDeleteHighlight={deleteHighlight}
+                onJumpToPage={(p) => {
+                  jumpToPdfPage(p);
+                  setIsMobilePanelOpen(false);
+                }}
+                onAskSageAboutTerm={(prompt) => {
+                  setAiHoverSelectedText(prompt);
+                  setAiAutoSubmitTrigger(Date.now());
+                }}
+                onNotify={(msg) => {
+                  setToastMessage(msg);
+                  setShowToast(true);
+                  setTimeout(() => setShowToast(false), 2600);
+                }}
+                onCloseMobile={() => setIsMobilePanelOpen(false)}
+              />
             </motion.div>
           </div>
         )}
       </AnimatePresence>
+      {/* Dark Obsidian Floating Text-Selection Dock (Matches Screenshots 1 & 2) */}
+      {selectionRange && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.94, y: 6 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.94 }}
+          transition={{ duration: 0.16, ease: 'easeOut' }}
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${Math.max(12, Math.min(viewportWidth - 360, selectionRange.x - 175))}px`,
+            top: `${Math.max(64, selectionRange.y)}px`,
+          }}
+          className="fixed z-50 bg-[#15181C] text-[#F1F4F8] rounded-xl shadow-[0_14px_34px_rgba(0,0,0,0.34)] border border-white/10 px-1.5 py-1.5 flex items-center gap-1 font-sans max-w-[94vw] overflow-x-auto no-scrollbar"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const snippet = selectionRange.text;
+              setAiHoverSelectedText(snippet);
+              setAiAutoSubmitTrigger(Date.now());
+              openStudyInspectorTab('sage');
+              setSelectionRange(null);
+              setShowSelectionSwatches(false);
+              triggerCapsuleFeedback({ pitch: 660, volume: 0.14, hapticDuration: 12 });
+            }}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:bg-white/10 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <MessageSquareText className="w-3.5 h-3.5 opacity-80" />
+            <span>Sage AI</span>
+          </button>
 
-      {/* Quick Dictionary Popover Overlay */}
-      {dictionaryTarget && (
-        <QuickDictionaryPopover
-          word={dictionaryTarget.word}
-          contextSentence={dictionaryTarget.contextSentence}
-          position={{ x: dictionaryTarget.x, y: dictionaryTarget.y }}
-          theme={theme}
-          bookTitle={book.title}
-          onClose={() => setDictionaryTarget(null)}
-          onAskAi={(prompt) => {
-            setAiHoverSelectedText(prompt);
-            setIsAiHoverOpen(true);
-            setDictionaryTarget(null);
-          }}
-          onSaveToVocabulary={(entry) => {
-            setToastMessage(`"${entry.word}" saved to Vocabulary flashcards`);
-            setShowToast(true);
-            setTimeout(() => setShowToast(false), 2500);
-          }}
-        />
+          <button
+            type="button"
+            onClick={() => {
+              handleOpenDictionary(selectionRange.text, selectionRange.x, selectionRange.y);
+              setShowSelectionSwatches(false);
+            }}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:bg-white/10 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5 opacity-80" />
+            <span>Dictionary</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const textToTranslate = selectionRange.text;
+              setTranslateRequest({ text: textToTranslate, token: Date.now() });
+              openStudyInspectorTab('translate');
+              setSelectionRange(null);
+              setShowSelectionSwatches(false);
+              triggerCapsuleFeedback({ pitch: 640, volume: 0.14, hapticDuration: 12 });
+            }}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeStudyTab === 'translate'
+                ? 'bg-[#0E7490] text-white shadow-xs'
+                : 'bg-[#0E7490]/90 hover:bg-[#0E7490] text-white'
+            }`}
+          >
+            <Languages className="w-3.5 h-3.5" />
+            <span>Translate</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setNoteRequest({ snippet: selectionRange.text, token: Date.now() });
+              openStudyInspectorTab('notes');
+              setSelectionRange(null);
+              setShowSelectionSwatches(false);
+              triggerCapsuleFeedback({ pitch: 600, volume: 0.14, hapticDuration: 12 });
+            }}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:bg-white/10 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BookmarkIcon className="w-3.5 h-3.5 opacity-80" />
+            <span>Save Note</span>
+          </button>
+
+          <div className="w-px h-4 bg-white/15 mx-0.5 shrink-0" />
+
+          <button
+            type="button"
+            onClick={() => setShowSelectionSwatches((prev) => !prev)}
+            className="p-1.5 rounded-lg text-[#CBD5E1] hover:bg-white/10 hover:text-white transition-colors shrink-0 cursor-pointer"
+            title="Highlight passage"
+          >
+            <Highlighter className="w-3.5 h-3.5" />
+          </button>
+
+          {showSelectionSwatches && (
+            <div className="flex items-center gap-1 px-1 shrink-0">
+              {(['yellow', 'green', 'blue', 'pink'] as const).map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    addHighlight(selectionRange.text, color);
+                    setSelectionRange(null);
+                    setShowSelectionSwatches(false);
+                    window.getSelection()?.removeAllRanges();
+                  }}
+                  title={`Highlight ${color}`}
+                  className={`w-4 h-4 rounded-full border border-white/40 cursor-pointer hover:scale-110 transition-transform ${
+                    color === 'yellow'
+                      ? 'bg-amber-300'
+                      : color === 'green'
+                      ? 'bg-emerald-400'
+                      : color === 'blue'
+                      ? 'bg-sky-400'
+                      : 'bg-pink-400'
+                  }`}
+                />
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(selectionRange.text);
+              setToastMessage('Copied excerpt to clipboard');
+              setShowToast(true);
+              setSelectionRange(null);
+              setShowSelectionSwatches(false);
+              setTimeout(() => setShowToast(false), 2000);
+            }}
+            className="p-1.5 rounded-lg text-[#CBD5E1] hover:bg-white/10 hover:text-white transition-colors shrink-0 cursor-pointer"
+            title="Copy text"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              handleOpenQuoteCard(selectionRange.text);
+              setShowSelectionSwatches(false);
+            }}
+            className="p-1.5 rounded-lg text-[#CBD5E1] hover:bg-white/10 hover:text-white transition-colors shrink-0 cursor-pointer"
+            title="Create quote card"
+          >
+            <Share className="w-3.5 h-3.5" />
+          </button>
+        </motion.div>
       )}
 
       {/* Toast Notification Alert */}
       {showToast && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 liquid-glass-dock text-stone-900 dark:text-white px-4 py-2.5 rounded-full text-xs font-semibold shadow-2xl tracking-wide flex items-center gap-2 font-sans z-50 animate-in fade-in slide-in-from-bottom-4 border border-white/60 dark:border-white/10">
-          <Highlighter className="w-4 h-4 text-brand-500 dark:text-brand-400" />
+        <div className="fixed bottom-16 lg:bottom-6 left-1/2 -translate-x-1/2 bg-[#15181C] text-white px-4 py-2 rounded-xl text-xs font-semibold shadow-2xl tracking-wide flex items-center gap-2 font-sans z-50 border border-white/15">
+          <Highlighter className="w-4 h-4 text-brand-400" />
           <span>{toastMessage}</span>
         </div>
       )}
@@ -2436,20 +2512,6 @@ export function Reader({ book, onClose, onOpenAi, onAddBookmark, bookmarks, user
         bookAuthor={book.author || ''}
         category={book.category}
         pageNumber={activeQuoteForCard.pageNumber}
-      />
-
-      {/* Persistent Hovering Sage AI Reading Tutor */}
-      <ReaderAiHoverTutor
-        book={book}
-        pageNumber={pageNumber}
-        numPages={numPages}
-        theme={theme}
-        isOpen={isAiHoverOpen}
-        onToggleOpen={() => setIsAiHoverOpen(prev => !prev)}
-        selectedText={aiHoverSelectedText}
-        onClearSelectedText={() => setAiHoverSelectedText(null)}
-        onOpenFullAi={onOpenAi}
-        user={user}
       />
     </div>
   );

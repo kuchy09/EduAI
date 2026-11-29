@@ -48,17 +48,21 @@ interface Message {
   groundingMode?: GroundingMode;
 }
 
+export type ReaderThemeMode = 'light' | 'paper' | 'slate' | 'night' | 'sepia' | 'dark' | 'amoled';
+
 interface ReaderAiHoverTutorProps {
   book: Book;
   pageNumber: number;
   numPages: number | null;
-  theme: 'sepia' | 'dark' | 'amoled';
+  theme: ReaderThemeMode;
   isOpen: boolean;
   onToggleOpen: () => void;
   selectedText: string | null;
   onClearSelectedText: () => void;
   onOpenFullAi: () => void;
   user?: any;
+  embedded?: boolean;
+  autoSubmitTrigger?: number;
 }
 
 export function ReaderAiHoverTutor({
@@ -72,6 +76,8 @@ export function ReaderAiHoverTutor({
   onClearSelectedText,
   onOpenFullAi,
   user,
+  embedded = false,
+  autoSubmitTrigger,
 }: ReaderAiHoverTutorProps) {
   const buildWelcomeMessages = (): Message[] => {
     const firstName = user?.user_metadata?.full_name?.split(' ')[0] || 'Learner';
@@ -185,13 +191,19 @@ export function ReaderAiHoverTutor({
   }, [messages, isGenerating, isOpen]);
 
   // Handle selected text input
+  const lastAutoTriggerRef = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (selectedText && selectedText.trim().length > 0) {
-      // Focus and set prompt context
-      setInput(`Explain this excerpt from page ${pageNumber}: "${selectedText.trim()}"`);
-      inputRef.current?.focus();
+      const prompt = `Explain this excerpt from page ${pageNumber}: "${selectedText.trim()}"`;
+      setInput(prompt);
+      if (autoSubmitTrigger && autoSubmitTrigger !== lastAutoTriggerRef.current) {
+        lastAutoTriggerRef.current = autoSubmitTrigger;
+        void handleSubmit(prompt);
+      } else {
+        inputRef.current?.focus();
+      }
     }
-  }, [selectedText, pageNumber]);
+  }, [selectedText, pageNumber, autoSubmitTrigger]);
 
   // Initialize Web Speech Recognition if available
   useEffect(() => {
@@ -521,160 +533,62 @@ export function ReaderAiHoverTutor({
     { label: '🌱 Simple Analogy', text: `Explain the main concept on page ${pageNumber} using a simple, intuitive real-world analogy.` },
   ];
 
+  const normalizedTheme: 'light' | 'paper' | 'slate' | 'night' =
+    theme === 'sepia'
+      ? 'paper'
+      : theme === 'dark'
+      ? 'slate'
+      : theme === 'amoled'
+      ? 'night'
+      : theme;
+
+  const isDarkSurface = normalizedTheme === 'slate' || normalizedTheme === 'night';
+
   // Card theme styling
-  const cardThemeClasses = 
-    theme === 'amoled'
-      ? 'bg-black/95 text-white border-white/20 shadow-[0_20px_50px_rgba(0,0,0,0.85)]'
-      : theme === 'dark'
-      ? 'bg-[#121620]/95 text-slate-100 border-slate-700/80 shadow-[0_20px_50px_rgba(0,0,0,0.65)]'
-      : 'bg-[#FAF7F0]/95 text-stone-900 border-[#E5DECD] shadow-[0_20px_45px_rgba(40,30,20,0.18)]';
+  const cardThemeClasses =
+    normalizedTheme === 'night'
+      ? 'bg-[#0B0E11] text-[#EDF2F4] border-[#1E262F] shadow-[0_20px_50px_rgba(0,0,0,0.85)]'
+      : normalizedTheme === 'slate'
+      ? 'bg-[#181F26] text-[#E6ECF1] border-[#2A3540] shadow-[0_20px_50px_rgba(0,0,0,0.65)]'
+      : normalizedTheme === 'light'
+      ? 'bg-[#FFFFFF] text-[#182026] border-[#E5E0D5] shadow-[0_20px_45px_rgba(24,32,38,0.12)]'
+      : 'bg-[#F7F2E7] text-[#1B1A17] border-[#E3DCCD] shadow-[0_20px_45px_rgba(40,30,20,0.14)]';
 
-  const innerBubbleAi = 
-    theme === 'amoled'
-      ? 'bg-[#141414] text-white border border-white/10'
-      : theme === 'dark'
-      ? 'bg-[#1E2536] text-slate-100 border border-slate-700/60'
-      : 'bg-white text-stone-800 border border-stone-200/80 shadow-xs';
+  const innerBubbleAi =
+    normalizedTheme === 'night'
+      ? 'bg-[#13181E] text-[#EDF2F4] border border-[#232B34]'
+      : normalizedTheme === 'slate'
+      ? 'bg-[#212A33] text-[#E6ECF1] border border-[#2E3A46]'
+      : normalizedTheme === 'light'
+      ? 'bg-[#F7F5F0] text-[#182026] border border-[#E5E0D5]'
+      : 'bg-[#FFFFFF] text-[#1B1A17] border border-[#E3DCCD] shadow-xs';
 
-  return (
+  const chatBody = (
     <>
-      {/* 1. Minimized Floating Capsule / Badge Trigger (When closed or minimized) */}
-      <AnimatePresence>
-        {!isOpen && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.8, y: 20 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.8, y: 20 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-            className="fixed bottom-24 right-5 sm:right-8 z-40"
+      {/* Context Notice / Highlight Chip (if user selected text) */}
+      {selectedText && (
+        <div className="px-3.5 py-2 bg-brand-500/10 dark:bg-brand-500/15 border-b border-brand-500/20 flex items-center justify-between text-[11px] gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 text-brand-700 dark:text-brand-300">
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span className="truncate italic">"{selectedText}"</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClearSelectedText}
+            className="p-0.5 rounded hover:bg-brand-500/20 text-brand-600 dark:text-brand-300 cursor-pointer"
+            title="Clear excerpt"
           >
-            <button
-              onClick={() => {
-                triggerCapsuleFeedback({ pitch: 700, volume: 0.15, hapticDuration: 12 });
-                onToggleOpen();
-              }}
-              className="group relative flex items-center gap-2.5 px-3.5 py-2.5 rounded-full liquid-glass-dock hover:scale-105 active:scale-95 transition-all shadow-xl cursor-pointer border border-brand-400/40 dark:border-brand-500/30 text-stone-800 dark:text-stone-100"
-              title="Open Sage AI Reading Tutor"
-            >
-              <div className="relative">
-                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-brand-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-brand-500/30">
-                  <AstroidIcon className="w-4 h-4 animate-spin-slow" />
-                </div>
-              </div>
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
 
-              <div className="flex flex-col text-left">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-bold font-display text-brand-700 dark:text-brand-300">Sage AI Tutor</span>
-                  <span className="text-[10px] font-mono tabular-nums text-brand-700 dark:text-brand-300 font-semibold">
-                    p.{pageNumber}
-                  </span>
-                </div>
-                <span className="text-[10px] text-stone-500 dark:text-stone-400 leading-tight">
-                  Hovering · Ask any question
-                </span>
-              </div>
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* 2. Full Hovering Tutor Card Overlay */}
-      <AnimatePresence>
-        {isOpen && (
-          <motion.div
-            drag
-            dragMomentum={false}
-            dragElastic={0.06}
-            initial={{ opacity: 0, scale: 0.9, y: 15 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.9, y: 15 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-            className={`fixed bottom-20 right-4 sm:right-8 z-40 w-[calc(100vw-32px)] sm:w-[380px] max-h-[580px] flex flex-col rounded-3xl backdrop-blur-2xl border ${cardThemeClasses} overflow-hidden font-sans select-none`}
-            style={{
-              touchAction: 'none'
-            }}
-          >
-            {/* Specular Highlight Strip */}
-            <div className="absolute top-0 inset-x-6 h-[1.5px] bg-gradient-to-r from-transparent via-white/80 dark:via-white/30 to-transparent pointer-events-none" />
-
-            {/* Header: Draggable Grip + Mascot + Actions */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-stone-200/50 dark:border-white/10 bg-white/20 dark:bg-black/20 cursor-grab active:cursor-grabbing">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="relative shrink-0">
-                  <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-brand-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-sm">
-                    <AstroidIcon className="w-3.5 h-3.5" />
-                  </div>
-                </div>
-
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-xs sm:text-sm font-display tracking-tight truncate">Sage AI Tutor</span>
-                    <span className="text-[10px] font-mono tabular-nums text-stone-500 dark:text-stone-400">
-                      · p.{pageNumber}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-stone-500 dark:text-stone-400 truncate max-w-[190px]">
-                    {book.title}{numPages ? ` · ${numPages} pp.` : ''}
-                  </p>
-                </div>
-              </div>
-
-              {/* Action Controls */}
-              <div className="flex items-center gap-1 shrink-0">
-                {/* Reset / New Chat */}
-                <button
-                  onClick={handleResetChat}
-                  className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 transition-colors cursor-pointer"
-                  title="Reset conversation for this book"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-
-                {/* Open Full Sage AI Page */}
-                <button
-                  onClick={() => {
-                    localStorage.setItem('ai_tutor_prefill', `Regarding "${book.title}" (Page ${pageNumber}): `);
-                    onOpenFullAi();
-                  }}
-                  className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 transition-colors cursor-pointer"
-                  title="Open full Sage AI page"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                </button>
-
-                {/* Minimize Button */}
-                <button
-                  onClick={() => {
-                    triggerCapsuleFeedback({ pitch: 500, volume: 0.1, hapticDuration: 8 });
-                    onToggleOpen();
-                  }}
-                  className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 transition-colors cursor-pointer"
-                  title="Minimize hover tutor"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Context Notice / Highlight Chip (if user selected text) */}
-            {selectedText && (
-              <div className="px-3.5 py-2 bg-brand-500/10 dark:bg-brand-500/15 border-b border-brand-500/20 flex items-center justify-between text-[11px] gap-2">
-                <div className="flex items-center gap-1.5 min-w-0 text-brand-700 dark:text-brand-300">
-                  <Sparkles className="w-3 h-3 shrink-0 animate-pulse" />
-                  <span className="truncate italic">"{selectedText}"</span>
-                </div>
-                <button
-                  onClick={onClearSelectedText}
-                  className="p-0.5 rounded hover:bg-brand-500/20 text-brand-600 dark:text-brand-300"
-                  title="Clear excerpt"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            )}
-
-            {/* Messages Scroll Area */}
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-3 max-h-[340px] text-xs sm:text-[13px] leading-relaxed select-text">
+      {/* Messages Scroll Area */}
+      <div
+        className={`flex-1 overflow-y-auto p-3.5 space-y-3 text-xs sm:text-[13px] leading-relaxed select-text ${
+          embedded ? '' : 'max-h-[340px]'
+        }`}
+      >
               {messages.map((msg, index) => (
                 <div
                   key={msg.id}
@@ -883,13 +797,168 @@ export function ReaderAiHoverTutor({
                 <button
                   type="submit"
                   disabled={!input.trim()}
-                  className="p-2 rounded-xl bg-gradient-to-tr from-brand-600 to-indigo-600 text-white hover:opacity-95 active:scale-95 disabled:opacity-40 transition-all shadow-sm cursor-pointer shrink-0"
+                  className="p-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white active:scale-95 disabled:opacity-40 transition-all shadow-sm cursor-pointer shrink-0"
                   title="Send inquiry"
                 >
                   <Send className="w-3.5 h-3.5" />
                 </button>
               )}
             </form>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="flex-1 flex flex-col min-h-0 h-full overflow-hidden font-sans">
+        {/* Compact Embedded Context Subheader */}
+        <div
+          className={`px-4 py-2 border-b flex items-center justify-between gap-2 shrink-0 ${
+            isDarkSurface ? 'border-white/10 bg-white/[0.02]' : 'border-black/[0.06] bg-black/[0.02]'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0 text-[11px] opacity-75">
+            <span className="font-semibold truncate">{book.title}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums shrink-0">p.{pageNumber}</span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleResetChat}
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 opacity-70 hover:opacity-100 transition-colors cursor-pointer"
+              title="Start new conversation thread"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.setItem('ai_tutor_prefill', `Regarding "${book.title}" (Page ${pageNumber}): `);
+                onOpenFullAi();
+              }}
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 opacity-70 hover:opacity-100 transition-colors cursor-pointer"
+              title="Open full Sage AI Studio"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+        {chatBody}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {/* 1. Minimized Floating Capsule / Badge Trigger (When closed or minimized) */}
+      <AnimatePresence>
+        {!isOpen && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.8, y: 20 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.8, y: 20 }}
+            transition={{ type: 'spring', stiffness: 400, damping: 25 }}
+            className="fixed bottom-24 right-5 sm:right-8 z-40"
+          >
+            <button
+              onClick={() => {
+                triggerCapsuleFeedback({ pitch: 700, volume: 0.15, hapticDuration: 12 });
+                onToggleOpen();
+              }}
+              className="group relative flex items-center gap-2.5 px-3.5 py-2.5 rounded-full liquid-glass-dock hover:scale-105 active:scale-95 transition-all shadow-xl cursor-pointer border border-brand-400/40 dark:border-brand-500/30 text-stone-800 dark:text-stone-100"
+              title="Open Sage AI Reading Tutor"
+            >
+              <div className="relative">
+                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-brand-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-brand-500/30">
+                  <AstroidIcon className="w-4 h-4 animate-spin-slow" />
+                </div>
+              </div>
+
+              <div className="flex flex-col text-left">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold font-display text-brand-700 dark:text-brand-300">Sage AI Tutor</span>
+                  <span className="text-[10px] font-mono tabular-nums text-brand-700 dark:text-brand-300 font-semibold">
+                    p.{pageNumber}
+                  </span>
+                </div>
+                <span className="text-[10px] text-stone-500 dark:text-stone-400 leading-tight">
+                  Ask any question
+                </span>
+              </div>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 2. Full Hovering Tutor Card Overlay */}
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            drag
+            dragMomentum={false}
+            dragElastic={0.06}
+            initial={{ opacity: 0, scale: 0.9, y: 15 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.9, y: 15 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+            className={`fixed bottom-20 right-4 sm:right-8 z-40 w-[calc(100vw-32px)] sm:w-[380px] max-h-[580px] flex flex-col rounded-3xl backdrop-blur-2xl border ${cardThemeClasses} overflow-hidden font-sans select-none`}
+            style={{
+              touchAction: 'none'
+            }}
+          >
+            {/* Header: Draggable Grip + Mascot + Actions */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-stone-200/50 dark:border-white/10 bg-white/20 dark:bg-black/20 cursor-grab active:cursor-grabbing">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="relative shrink-0">
+                  <div className="w-7 h-7 rounded-xl bg-brand-600 flex items-center justify-center text-white shadow-sm">
+                    <AstroidIcon className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-xs sm:text-sm font-display tracking-tight truncate">Sage AI Tutor</span>
+                    <span className="text-[10px] font-mono tabular-nums text-stone-500 dark:text-stone-400">
+                      · p.{pageNumber}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-stone-500 dark:text-stone-400 truncate max-w-[190px]">
+                    {book.title}{numPages ? ` · ${numPages} pp.` : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  onClick={handleResetChat}
+                  className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 transition-colors cursor-pointer"
+                  title="Reset conversation for this book"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    localStorage.setItem('ai_tutor_prefill', `Regarding "${book.title}" (Page ${pageNumber}): `);
+                    onOpenFullAi();
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 transition-colors cursor-pointer"
+                  title="Open full Sage AI page"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    triggerCapsuleFeedback({ pitch: 500, volume: 0.1, hapticDuration: 8 });
+                    onToggleOpen();
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 transition-colors cursor-pointer"
+                  title="Minimize hover tutor"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            {chatBody}
           </motion.div>
         )}
       </AnimatePresence>

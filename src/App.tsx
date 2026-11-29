@@ -1610,13 +1610,17 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, scale: 0.98 }}
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed inset-0 z-50 bg-[#F4ECD8] dark:bg-[#11161A] transition-colors duration-250 main-canvas-bg"
+            className="fixed inset-0 z-50 bg-[#FAF6EC] dark:bg-[#1B2229] transition-colors duration-250 main-canvas-bg"
           >
             <Reader 
               book={activeBook} 
               onClose={() => { setActiveBook(null); changeView('library'); }} 
               onOpenAi={() => {
                 changeView('ai-tutor');
+              }}
+              onOpenStudyStudio={() => {
+                setActiveBook(null);
+                changeView('workspace');
               }}
               onAddBookmark={handleAddBookmark}
               bookmarks={bookmarks.filter(b => b.bookId === activeBook.id)}

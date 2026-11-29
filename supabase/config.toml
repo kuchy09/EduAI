@@ -63,8 +63,11 @@ allowed_mime_types = ["audio/mpeg", "audio/mp3", "audio/wav", "audio/ogg", "imag
 
 [auth]
 enabled = true
-site_url = "https://ais-pre-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app"
+site_url = "https://myeduai.vercel.app"
 additional_redirect_urls = [
+  "https://myeduai.vercel.app",
+  "https://myeduai.vercel.app/auth/callback",
+  "https://myeduai.vercel.app/**",
   "https://ais-dev-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app",
   "https://ais-dev-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app/auth/callback",
   "https://ais-dev-vvfmzub4fuhwyulg6tacri-72101744053.europe-west3.run.app/**",

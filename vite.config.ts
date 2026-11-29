@@ -70,6 +70,30 @@ export default defineConfig(({mode}) => {
         : {}),
     },
     plugins: [
+      {
+        name: 'disable-hmr-client-ws',
+        apply: 'serve',
+        transform(code, id) {
+          if (id.includes('vite/dist/client/client.mjs')) {
+            const patched = code
+              .replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR WebSocket disabled */'
+              )
+              .replace(
+                'throw new Error("send was called before connect");',
+                'return;'
+              )
+              .replace(
+                'throw new Error("invoke was called before connect");',
+                'return;'
+              );
+            if (patched !== code) {
+              return { code: patched, map: null };
+            }
+          }
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({
@@ -183,6 +207,7 @@ export default defineConfig(({mode}) => {
     },
     server: {
       hmr: false,
+      ws: false,
     },
   };
 });
