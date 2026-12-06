@@ -53,6 +53,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         title: const Text('Edu AI Library'),
         actions: [
           IconButton(
+            tooltip: 'Teacher Portal',
+            icon: const Icon(Icons.school_outlined),
+            onPressed: () => context.go('/teacher'),
+          ),
+          IconButton(
             tooltip: 'Sage AI Tutor',
             icon: const Icon(Icons.auto_awesome_outlined),
             onPressed: () => context.go('/tutor'),
