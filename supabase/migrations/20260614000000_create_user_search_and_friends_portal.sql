@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   updated_at timestamptz DEFAULT now()
 );
 
+-- Older databases may already have profiles; add role before its constraint.
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS role text DEFAULT 'student';
+
 -- Allow public directory educator/peer profiles alongside auth.users-synced profiles
 ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_id_fkey;
 ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_role_check;
@@ -37,7 +40,6 @@ ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS username text UNIQUE;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS full_name text;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email text;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS avatar_url text;
-ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS role text DEFAULT 'student';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS title text;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS institution text;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS location text;
