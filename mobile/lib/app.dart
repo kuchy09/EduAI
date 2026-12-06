@@ -10,6 +10,7 @@ import 'features/auth/auth_screen.dart';
 import 'features/library/library_screen.dart';
 import 'features/reader/reader_router_screen.dart';
 import 'features/tutor/tutor_screen.dart';
+import 'features/teacher/teacher_portal_screen.dart';
 
 /// Lets go_router re-run its redirect whenever the auth state changes.
 class _AuthRefresh extends ChangeNotifier {
@@ -45,6 +46,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/login', builder: (_, __) => const AuthScreen()),
       GoRoute(path: '/library', builder: (_, __) => const LibraryScreen()),
       GoRoute(path: '/tutor', builder: (_, __) => const TutorScreen()),
+      GoRoute(
+          path: '/teacher', builder: (_, __) => const TeacherPortalScreen()),
       GoRoute(
         path: '/reader/:bookId',
         builder: (_, state) {
