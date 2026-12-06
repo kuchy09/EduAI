@@ -4,8 +4,9 @@ import { Book } from '../types';
 import {
   Clock, PlayCircle, Flame, BookOpen,
   CheckCircle2, Target, ArrowRight, Compass,
-  ChevronRight, X, Check, FlaskConical, SlidersHorizontal
+  ChevronRight, X, Check, FlaskConical, SlidersHorizontal, GraduationCap
 } from 'lucide-react';
+import { isTeacherAccount } from '../../shared/teacherAuth';
 import { BookCoverVisual } from './BookCoverVisual';
 import { DailyReadingGoalCard } from './DailyReadingGoalCard';
 import { LearningCycleSection } from './LearningCycleSection';
@@ -93,9 +94,10 @@ interface DashboardProps {
   onNavigate?: (view: any) => void;
   onAddBookToLibrary?: (book: Book) => void;
   onOpenAcademicPrefs?: () => void;
+  isBooksLoading?: boolean;
 }
 
-export function Dashboard({ books, onBookSelect, user, profile, onNavigate, onAddBookToLibrary, onOpenAcademicPrefs }: DashboardProps) {
+export function Dashboard({ books, onBookSelect, user, profile, onNavigate, onAddBookToLibrary, onOpenAcademicPrefs, isBooksLoading }: DashboardProps) {
   const avatarUrl = useUserAvatar(user, profile);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [failedMotifs, setFailedMotifs] = useState<Record<string, boolean>>({});
@@ -309,6 +311,27 @@ export function Dashboard({ books, onBookSelect, user, profile, onNavigate, onAd
         onNavigate={(view) => onNavigate?.(view)}
         onAddBookToLibrary={onAddBookToLibrary}
       />
+
+      {isTeacherAccount(user, profile) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white dark:bg-[#171E24] border border-[#E2DDD3] dark:border-[#26313A]">
+          <div className="flex items-center gap-2.5 text-xs">
+            <GraduationCap className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
+            <span className="font-semibold text-slate-900 dark:text-white">EduAI Teacher Portal</span>
+            <span className="text-slate-400">·</span>
+            <span className="text-slate-500 dark:text-slate-400">
+              Manage classes, AI lesson plans, assessments &amp; student intelligence
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('teacher-portal')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold cursor-pointer"
+          >
+            <span>Open Teacher Portal</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Scholarly Atelier Hero Band */}
       <motion.section
@@ -852,6 +875,23 @@ export function Dashboard({ books, onBookSelect, user, profile, onNavigate, onAd
           </button>
         </div>
 
+        {isBooksLoading ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={`rec-skel-${idx}`}
+                className="flex flex-col bg-white dark:bg-[#171E24] p-3 rounded-2xl border border-[#E2DDD3] dark:border-[#26313A] animate-pulse"
+              >
+                <div className="w-full aspect-[2/3] rounded-xl bg-[#EFECE4] dark:bg-[#11161A] mb-2.5 relative overflow-hidden">
+                  <div className="absolute inset-0 bg-gradient-to-tr from-brand-900/10 via-transparent to-brand-500/10" />
+                </div>
+                <div className="h-2.5 w-16 rounded bg-brand-500/20 mb-1.5" />
+                <div className="h-3.5 w-full rounded bg-slate-200 dark:bg-slate-700 mb-1" />
+                <div className="h-3 w-2/3 rounded bg-slate-200 dark:bg-slate-800" />
+              </div>
+            ))}
+          </div>
+        ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
           {aiRecommendations.map(({ book, matchReason }, idx) => {
             const isInLibrary = libraryBookIdSet.has(book.id);
@@ -888,6 +928,7 @@ export function Dashboard({ books, onBookSelect, user, profile, onNavigate, onAd
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Subject Filter Shelf */}
@@ -914,28 +955,42 @@ export function Dashboard({ books, onBookSelect, user, profile, onNavigate, onAd
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {exploreList.slice(0, 8).map((book) => (
-            <div
-              key={book.id}
-              onClick={() => onBookSelect(book)}
-              className="flex gap-3 p-3 rounded-2xl bg-white dark:bg-[#171E24] border border-[#E2DDD3] dark:border-[#26313A] hover:border-brand-400 transition-all cursor-pointer group"
-            >
-              <div className="w-14 h-20 shrink-0 rounded-lg overflow-hidden bg-[#EFECE4] dark:bg-[#11161A] relative">
-                <BookCoverVisual book={book} className="w-full h-full object-cover" />
+        {isBooksLoading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="flex gap-3 p-3 rounded-2xl bg-white dark:bg-[#171E24] border border-[#E2DDD3] dark:border-[#26313A] animate-pulse">
+                <div className="w-14 h-20 shrink-0 rounded-lg bg-slate-200 dark:bg-slate-800" />
+                <div className="flex-1 space-y-2 py-1">
+                  <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
+                  <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-slate-800" />
+                </div>
               </div>
-              <div className="flex flex-col justify-center min-w-0">
-                <span className="text-[10px] font-mono uppercase font-medium text-brand-600 dark:text-brand-400 tracking-wider truncate">
-                  {book.subjects?.[0] || book.category.split(',')[0]}
-                </span>
-                <h4 className="font-semibold text-xs text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug group-hover:text-brand-600 dark:group-hover:text-brand-400 transition-colors mt-0.5">
-                  {book.title}
-                </h4>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{book.author}</p>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {exploreList.slice(0, 8).map((book) => (
+              <div
+                key={book.id}
+                onClick={() => onBookSelect(book)}
+                className="flex gap-3 p-3 rounded-2xl bg-white dark:bg-[#171E24] border border-[#E2DDD3] dark:border-[#26313A] hover:border-brand-400 transition-all cursor-pointer group"
+              >
+                <div className="w-14 h-20 shrink-0 rounded-lg overflow-hidden bg-[#EFECE4] dark:bg-[#11161A] relative">
+                  <BookCoverVisual book={book} className="w-full h-full object-cover" />
+                </div>
+                <div className="flex flex-col justify-center min-w-0">
+                  <span className="text-[10px] font-mono uppercase font-medium text-brand-600 dark:text-brand-400 tracking-wider truncate">
+                    {book.subjects?.[0] || book.category.split(',')[0]}
+                  </span>
+                  <h4 className="font-semibold text-xs text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug group-hover:text-brand-600 dark:group-hover:text-brand-400 transition-colors mt-0.5">
+                    {book.title}
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{book.author}</p>
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

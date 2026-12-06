@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Book } from '../types';
 import { 
   BookOpen, Compass, Award, Bookmark, Atom, Code, Scale, GraduationCap, 
@@ -14,21 +14,74 @@ interface BookCoverVisualProps {
   onImageError?: (src: string) => void;
 }
 
+const loadedCoverUrls = new Set<string>();
+const failedCoverUrls = new Set<string>();
+
 export function BookCoverVisual({ book, className, onImageLoad, onImageError }: BookCoverVisualProps) {
   const normalizedCoverImage = String(book.coverImage || '').trim();
   const hasSafeCoverImage = isDirectSafeCoverImageSrc(normalizedCoverImage);
-  const [imgError, setImgError] = useState(false);
+  const isInlineDataCover = normalizedCoverImage.startsWith('data:');
+
+  const [imgError, setImgError] = useState<boolean>(() =>
+    Boolean(normalizedCoverImage && failedCoverUrls.has(normalizedCoverImage))
+  );
   const [pdfError, setPdfError] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState<boolean>(() =>
+    Boolean(isInlineDataCover || (normalizedCoverImage && loadedCoverUrls.has(normalizedCoverImage)))
+  );
+
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const prevCoverImageRef = useRef<string>(normalizedCoverImage);
+  const prevPdfSourceRef = useRef<string>(`${book.id}|${book.coverMode}|${book.pdfCoverPage}|${book.fileUrl}`);
 
   useEffect(() => {
-    setImgError(false);
-    setPdfError(false);
+    const nextPdfKey = `${book.id}|${book.coverMode}|${book.pdfCoverPage}|${book.fileUrl}`;
+    if (prevPdfSourceRef.current !== nextPdfKey) {
+      prevPdfSourceRef.current = nextPdfKey;
+      setPdfError(false);
+    }
+    if (prevCoverImageRef.current !== normalizedCoverImage) {
+      prevCoverImageRef.current = normalizedCoverImage;
+      const nextIsData = normalizedCoverImage.startsWith('data:');
+      setImgError(Boolean(normalizedCoverImage && failedCoverUrls.has(normalizedCoverImage)));
+      setImgLoaded(
+        Boolean(nextIsData || (normalizedCoverImage && loadedCoverUrls.has(normalizedCoverImage)))
+      );
+    }
   }, [book.id, normalizedCoverImage, book.coverMode, book.pdfCoverPage, book.fileUrl]);
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!img || !normalizedCoverImage) return;
+    if (img.complete) {
+      if (img.naturalWidth > 0) {
+        loadedCoverUrls.add(normalizedCoverImage);
+        setImgLoaded(true);
+      } else if (!isInlineDataCover) {
+        failedCoverUrls.add(normalizedCoverImage);
+        setImgError(true);
+      }
+    }
+  }, [normalizedCoverImage, isInlineDataCover]);
+
+  useEffect(() => {
+    if (!hasSafeCoverImage || isInlineDataCover || imgLoaded || imgError) return;
+    const timer = window.setTimeout(() => {
+      if (!imgRef.current?.complete || !imgRef.current.naturalWidth) {
+        failedCoverUrls.add(normalizedCoverImage);
+        setImgError(true);
+        onImageError?.(normalizedCoverImage);
+      }
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [hasSafeCoverImage, isInlineDataCover, imgLoaded, imgError, normalizedCoverImage, onImageError]);
   
   const hasPdfFile = !!book.fileUrl;
   const customCover = book.customCover;
   const coverMode = book.coverMode || (customCover?.mode || (hasSafeCoverImage ? 'image' : (hasPdfFile ? 'pdf' : 'auto')));
   const pdfPage = book.pdfCoverPage || customCover?.pdfPageNumber || 1;
+  const hasExplicitPositionClass = /\b(absolute|fixed|sticky)\b/.test(className || '');
+  const positionClass = hasExplicitPositionClass ? '' : 'relative';
 
   const renderIcon = (iconName?: string) => {
     switch (iconName?.toLowerCase()) {
@@ -229,34 +282,51 @@ export function BookCoverVisual({ book, className, onImageLoad, onImageError }: 
   // Explicit image cover mode (or if coverImage exists and not overridden to pdf)
   if ((coverMode === 'image' || (hasSafeCoverImage && coverMode !== 'pdf')) && !imgError && hasSafeCoverImage) {
     return (
-      <img 
-        src={normalizedCoverImage} 
-        alt={book.title} 
-        className={`object-cover ${className}`} 
-        onLoad={(e) => {
-          const img = e.currentTarget;
-          if (onImageLoad) {
-            onImageLoad({
-              width: img.naturalWidth || 0,
-              height: img.naturalHeight || 0,
-              src: normalizedCoverImage,
-            });
-          }
-        }}
-        onError={() => {
-          setImgError(true);
-          if (onImageError) {
-            onImageError(normalizedCoverImage);
-          }
-        }} 
-        referrerPolicy="no-referrer" 
-      />
+      <div className={`${positionClass} overflow-hidden bg-[#F7F5F0] dark:bg-[#171E24] ${className || ''}`}>
+        {!imgLoaded && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#F7F5F0] dark:bg-[#171E24] p-4 z-10 overflow-hidden animate-pulse">
+            <div className="absolute inset-0 bg-gradient-to-tr from-brand-900/10 via-transparent to-brand-500/10" />
+            <div className="w-10 h-10 rounded-xl bg-brand-500/15 text-brand-600 dark:text-brand-400 flex items-center justify-center mb-3 shadow-inner z-10 border border-brand-500/20">
+              <BookOpen className="w-5 h-5 text-brand-600 dark:text-brand-400" />
+            </div>
+            <div className="w-24 h-2.5 rounded-md bg-brand-500/20 mb-2 z-10" />
+            <div className="w-16 h-2 rounded-md bg-slate-300 dark:bg-slate-700 z-10" />
+          </div>
+        )}
+        <img 
+          ref={imgRef}
+          src={normalizedCoverImage} 
+          alt={book.title} 
+          decoding="async"
+          className={`w-full h-full object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`} 
+          onLoad={(e) => {
+            loadedCoverUrls.add(normalizedCoverImage);
+            setImgLoaded(true);
+            const img = e.currentTarget;
+            if (onImageLoad) {
+              onImageLoad({
+                width: img.naturalWidth || 0,
+                height: img.naturalHeight || 0,
+                src: normalizedCoverImage,
+              });
+            }
+          }}
+          onError={() => {
+            failedCoverUrls.add(normalizedCoverImage);
+            setImgError(true);
+            if (onImageError) {
+              onImageError(normalizedCoverImage);
+            }
+          }} 
+          referrerPolicy="no-referrer" 
+        />
+      </div>
     );
   }
 
-  // PDF cover mode (skip fetching if server already flagged the uploaded binary missing / un-synced)
+  // PDF cover mode (also used when external coverImage failed/timed out and source PDF is synced)
   const knownMissingUploadedBinary = Boolean(book.b2Synced === false && book.needsShelfMigration);
-  if ((coverMode === 'pdf' || (hasPdfFile && !hasSafeCoverImage)) && !pdfError && hasPdfFile && !knownMissingUploadedBinary) {
+  if ((coverMode === 'pdf' || (hasPdfFile && (!hasSafeCoverImage || imgError))) && !pdfError && hasPdfFile && !knownMissingUploadedBinary) {
     const pdfUrl = book.fileUrl?.startsWith('http') ? book.fileUrl : `/api/download?key=${encodeURIComponent(book.fileUrl!)}`;
     return (
       <PdfCover 

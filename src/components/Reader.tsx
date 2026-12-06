@@ -76,6 +76,108 @@ function DownloadFallback({ book }: { book: Book }) {
   );
 }
 
+interface LazyPdfPageProps {
+  pageNumber: number;
+  width: number;
+  scale: number;
+  aspectRatio: number;
+  renderTextLayer: boolean;
+  renderAnnotationLayer: boolean;
+  isDarkTheme: boolean;
+  isPriority: boolean;
+  scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  onMeasuredAspectRatio?: (ratio: number) => void;
+}
+
+const LazyPdfPage = React.memo(function LazyPdfPage({
+  pageNumber,
+  width,
+  scale,
+  aspectRatio,
+  renderTextLayer,
+  renderAnnotationLayer,
+  isDarkTheme,
+  isPriority,
+  scrollRootRef,
+  onMeasuredAspectRatio,
+}: LazyPdfPageProps) {
+  const holderRef = useRef<HTMLDivElement>(null);
+  const [isNearViewport, setIsNearViewport] = useState(isPriority);
+
+  useEffect(() => {
+    const el = holderRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) {
+          setIsNearViewport(entry.isIntersecting);
+        }
+      },
+      {
+        root: scrollRootRef.current,
+        rootMargin: '1100px 0px',
+      }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollRootRef]);
+
+  const shouldRender = isNearViewport || isPriority;
+  const renderedWidth = Math.round(width * scale);
+  const estimatedHeight = Math.round(renderedWidth * aspectRatio);
+
+  return (
+    <div
+      ref={holderRef}
+      data-page-number={pageNumber}
+      style={{
+        width: `${renderedWidth}px`,
+        minHeight: `${estimatedHeight}px`,
+      }}
+      className={`relative shadow-md rounded-sm overflow-hidden bg-white transition-colors duration-300 ${
+        isDarkTheme ? 'invert-[0.92] hue-rotate-180 brightness-95' : ''
+      }`}
+    >
+      {shouldRender ? (
+        <Page
+          pageNumber={pageNumber}
+          width={width}
+          scale={scale}
+          renderTextLayer={renderTextLayer}
+          renderAnnotationLayer={renderAnnotationLayer}
+          onLoadSuccess={(page) => {
+            if (onMeasuredAspectRatio && page?.originalWidth > 0 && page?.originalHeight > 0) {
+              onMeasuredAspectRatio(page.originalHeight / page.originalWidth);
+            }
+          }}
+          loading={
+            <div
+              style={{ width: `${renderedWidth}px`, height: `${estimatedHeight}px` }}
+              className="flex flex-col items-center justify-center bg-[#FAF8F4] text-stone-400 animate-pulse p-8"
+            >
+              <div className="w-3/4 h-4 bg-stone-200/80 rounded mb-4" />
+              <div className="w-5/6 h-3 bg-stone-200/60 rounded mb-2.5" />
+              <div className="w-2/3 h-3 bg-stone-200/60 rounded mb-2.5" />
+              <div className="w-4/5 h-3 bg-stone-200/60 rounded mb-6" />
+              <span className="text-[11px] font-sans font-medium tracking-wide uppercase opacity-70">
+                Rendering page {pageNumber}
+              </span>
+            </div>
+          }
+        />
+      ) : (
+        <div
+          style={{ width: `${renderedWidth}px`, height: `${estimatedHeight}px` }}
+          className="flex items-center justify-center bg-[#FAF8F4] text-stone-400"
+        >
+          <span className="text-[11px] font-sans font-medium opacity-60">Page {pageNumber}</span>
+        </div>
+      )}
+    </div>
+  );
+});
+
 interface ReaderProps {
   book: Book;
   onClose: () => void;
@@ -96,7 +198,8 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
   const [pageNumber, setPageNumber] = useState(1);
   const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
   const [allowSummaryFallback, setAllowSummaryFallback] = useState(false);
-  const [binaryAvailability, setBinaryAvailability] = useState<'checking' | 'available' | 'missing'>('checking');
+  const [offlineCheckReady, setOfflineCheckReady] = useState(false);
+  const [pdfPageAspectRatio, setPdfPageAspectRatio] = useState<number>(1.414);
   const isNativeEpub =
     book.format === 'epub' ||
     String(book.fileUrl || '').toLowerCase().split('?')[0].endsWith('.epub');
@@ -104,37 +207,21 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
     isNativeEpub ? 'epub' : 'pdf'
   );
 
+  const pdfDocumentOptions = useMemo(
+    () => ({
+      rangeChunkSize: 65536,
+      disableAutoFetch: true,
+      disableStream: false,
+    }),
+    []
+  );
+
   useEffect(() => {
     setPdfLoadError(null);
     setAllowSummaryFallback(false);
+    setNumPages(null);
+    setPdfPageAspectRatio(1.414);
   }, [book.id, book.fileUrl]);
-
-  useEffect(() => {
-    if (
-      activeFormat !== 'pdf' ||
-      allowSummaryFallback ||
-      (book.fileUrl && book.fileUrl.startsWith('http'))
-    ) {
-      setBinaryAvailability('available');
-      return;
-    }
-    const key = book.fileUrl || book.id;
-    let cancelled = false;
-    setBinaryAvailability('checking');
-    fetch(`/api/download/exists?key=${encodeURIComponent(key)}`)
-      .then((r) => (r.ok ? r.json() : { available: false }))
-      .then((json) => {
-        if (!cancelled) {
-          setBinaryAvailability(json?.available ? 'available' : 'missing');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setBinaryAvailability('available');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [book.id, book.fileUrl, activeFormat, allowSummaryFallback]);
 
   useEffect(() => {
     setActiveFormat(
@@ -200,6 +287,7 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
   useEffect(() => {
     let isMounted = true;
     let createdUrl: string | null = null;
+    setOfflineCheckReady(false);
 
     async function loadOfflineDocument() {
       try {
@@ -209,10 +297,13 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
           setCachedBlobUrl(cachedUrl);
           setIsCachedLocally(true);
         } else if (isMounted) {
+          setCachedBlobUrl(null);
           setIsCachedLocally(false);
         }
       } catch (err) {
         console.warn('[Reader] Failed to check offline document blob:', err);
+      } finally {
+        if (isMounted) setOfflineCheckReady(true);
       }
     }
 
@@ -2039,31 +2130,20 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
               ref={pdfContainerRef}
               className="flex-1 h-full overflow-y-auto flex justify-center pb-20 lg:pb-12 pt-4 px-3 sm:px-6 transition-colors duration-250"
             >
-              {!cachedBlobUrl && !allowSummaryFallback && binaryAvailability === 'checking' ? (
-                <div className={`flex flex-col items-center justify-center p-20 font-sans ${mutedInkClass}`}>
-                  <div className="w-8 h-8 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mb-4" />
-                  Checking cloud storage...
-                </div>
-              ) : !cachedBlobUrl && !allowSummaryFallback && binaryAvailability === 'missing' ? (
-                <div className="flex flex-col items-center justify-center p-8 sm:p-16 max-w-md text-center font-sans">
-                  <FileText className="w-12 h-12 mb-4 text-amber-500 opacity-80" />
-                  <p className="font-semibold text-base mb-1.5">
-                    Source textbook file not found in cloud storage
-                  </p>
-                  <p className={`text-xs leading-relaxed ${mutedInkClass}`}>
-                    The catalog entry for &ldquo;{book.title}&rdquo; exists ({book.fileUrl || book.id}), but its PDF binary was never stored in Backblaze B2 (Edu-AI-Cloud) or Supabase Storage. Re-attach the PDF in the Admin Dashboard to restore the full book.
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPdfLoadError(null);
-                        setAllowSummaryFallback(true);
-                      }}
-                      className="px-3.5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-                    >
-                      Open Quick Syllabus Summary
-                    </button>
+              {!offlineCheckReady ? (
+                <div className="flex flex-col items-center justify-center w-full max-w-[680px] py-6">
+                  <div className="w-full aspect-[1/1.414] rounded-xl bg-white/80 dark:bg-[#171E24] border border-black/5 dark:border-white/10 shadow-md p-8 sm:p-12 flex flex-col justify-between animate-pulse">
+                    <div className="space-y-4">
+                      <div className="w-1/3 h-3 rounded bg-brand-500/20" />
+                      <div className="w-3/4 h-7 rounded bg-stone-200 dark:bg-slate-700" />
+                      <div className="w-full h-3.5 rounded bg-stone-200/80 dark:bg-slate-800 mt-6" />
+                      <div className="w-11/12 h-3.5 rounded bg-stone-200/80 dark:bg-slate-800" />
+                      <div className="w-4/5 h-3.5 rounded bg-stone-200/80 dark:bg-slate-800" />
+                    </div>
+                    <div className={`flex items-center gap-2.5 text-xs font-sans ${mutedInkClass}`}>
+                      <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                      Opening textbook...
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -2074,6 +2154,7 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
                     ? book.fileUrl
                     : `/api/download?key=${encodeURIComponent(book.fileUrl || book.id)}${allowSummaryFallback ? '&fallback=summary' : ''}`)
                 }
+                options={pdfDocumentOptions}
                 onLoadSuccess={(doc) => {
                   setPdfLoadError(null);
                   onDocumentLoadSuccess(doc);
@@ -2084,9 +2165,25 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
                   setPdfLoadError(error.message || 'Missing or unreadable PDF');
                 }}
                 loading={
-                  <div className={`flex flex-col items-center justify-center p-20 font-sans ${mutedInkClass}`}>
-                    <div className="w-8 h-8 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mb-4" />
-                    {cachedBlobUrl ? 'Loading offline document...' : 'Loading document...'}
+                  <div className="flex flex-col items-center justify-center w-full max-w-[680px] py-6">
+                    <div className="w-full aspect-[1/1.414] rounded-xl bg-white/90 dark:bg-[#171E24] border border-black/5 dark:border-white/10 shadow-md p-8 sm:p-12 flex flex-col justify-between animate-pulse">
+                      <div className="space-y-4">
+                        <div className="flex items-center gap-2 text-xs font-sans font-semibold text-brand-600 dark:text-brand-400">
+                          <FileText className="w-4 h-4" />
+                          <span className="truncate">{book.title}</span>
+                        </div>
+                        <div className="w-3/4 h-7 rounded bg-stone-200 dark:bg-slate-700" />
+                        <div className="w-full h-3.5 rounded bg-stone-200/80 dark:bg-slate-800 mt-6" />
+                        <div className="w-11/12 h-3.5 rounded bg-stone-200/80 dark:bg-slate-800" />
+                        <div className="w-4/5 h-3.5 rounded bg-stone-200/80 dark:bg-slate-800" />
+                        <div className="w-full h-3.5 rounded bg-stone-200/80 dark:bg-slate-800" />
+                        <div className="w-2/3 h-3.5 rounded bg-stone-200/80 dark:bg-slate-800" />
+                      </div>
+                      <div className={`flex items-center gap-2.5 text-xs font-sans ${mutedInkClass}`}>
+                        <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                        {cachedBlobUrl ? 'Loading cached offline textbook...' : 'Streaming first pages...'}
+                      </div>
+                    </div>
                   </div>
                 }
                 error={
@@ -2121,23 +2218,33 @@ export function Reader({ book, onClose, onOpenAi, onOpenStudyStudio, onAddBookma
               >
                 {viewMode === 'scroll' ? (
                   <div className="flex flex-col items-center gap-6 py-4">
-                    {Array.from(new Array(numPages || 0), (_el, index) => (
-                      <div
-                        key={`page_${index + 1}`}
-                        data-page-number={index + 1}
-                        className={`relative shadow-md rounded-sm overflow-hidden bg-white transition-all duration-300 ${
-                          isDarkTheme ? 'invert-[0.92] hue-rotate-180 brightness-95' : ''
-                        }`}
-                      >
-                        <Page
-                          pageNumber={index + 1}
+                    {Array.from(new Array(numPages || 0), (_el, index) => {
+                      const pNum = index + 1;
+                      const currentScale = fontSize === 'sm' ? 0.9 : fontSize === 'base' ? 1.0 : fontSize === 'lg' ? 1.08 : 1.18;
+                      return (
+                        <LazyPdfPage
+                          key={`page_${pNum}`}
+                          pageNumber={pNum}
                           width={pdfPageRenderWidth}
-                          scale={fontSize === 'sm' ? 0.9 : fontSize === 'base' ? 1.0 : fontSize === 'lg' ? 1.08 : 1.18}
+                          scale={currentScale}
+                          aspectRatio={pdfPageAspectRatio}
                           renderTextLayer={true}
                           renderAnnotationLayer={showHighlights}
+                          isDarkTheme={isDarkTheme}
+                          isPriority={Math.abs(pNum - pageNumber) <= 2}
+                          scrollRootRef={pdfContainerRef}
+                          onMeasuredAspectRatio={
+                            pNum === 1
+                              ? (ratio) => {
+                                  if (ratio > 0.5 && ratio < 2.5 && Math.abs(ratio - pdfPageAspectRatio) > 0.03) {
+                                    setPdfPageAspectRatio(ratio);
+                                  }
+                                }
+                              : undefined
+                          }
                         />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <AnimatePresence mode="wait">

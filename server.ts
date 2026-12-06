@@ -3,6 +3,7 @@ import express from "express";
 import http from "http";
 import path from "path";
 import fs from "fs";
+import { Readable } from "stream";
 import { createServer as createViteServer } from "vite";
 import { WebSocketServer, WebSocket } from "ws";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
@@ -44,6 +45,24 @@ import {
   normalizeBookCoverTitleKey,
 } from "./shared/canonicalBookCovers";
 import { ADMIN_EMAILS, isAuthorizedAdminEmail } from "./shared/adminAuth";
+import { isTeacherAccount, isTeacherLoginEmail } from "./shared/teacherAuth";
+import {
+  addLessonToClassroom,
+  assignStudentGroupInWorkspace,
+  createAssignmentInWorkspace,
+  createClassroomInWorkspace,
+  createLearningGroupInWorkspace,
+  enrollStudentInWorkspace,
+  gradeWrittenSubmissionInWorkspace,
+  readTeacherWorkspace,
+  recordAiGenerationInWorkspace,
+  recordCommunicationInWorkspace,
+  recordSubmissionInWorkspace,
+  saveTeacherWorkspace,
+  shareResourceInWorkspace,
+  toggleLessonStatusInWorkspace,
+  updateTeacherProfileInWorkspace,
+} from "./server/teacherPortalStore";
 import {
   buildB2CurriculumPath,
   isDerivedStorageKey,
@@ -108,6 +127,7 @@ import {
   toggleMessageReactionAction,
   parseSubjectsList,
   normalizeRole,
+  listRegisteredStudentsForTeacher,
 } from "./server/socialStore";
 
 const UPLOADS_DIR = process.env.VERCEL ? path.join("/tmp", "uploads") : path.join(process.cwd(), "uploads");
@@ -1409,6 +1429,7 @@ const ADMIN_EMAIL_SET = new Set(ADMIN_EMAILS.map((e) => e.toLowerCase()));
 function normalizeCanonicalProfileRole(rawRole: any, email?: string): string {
   const emailLower = String(email || "").trim().toLowerCase();
   if (emailLower && (ADMIN_EMAIL_SET.has(emailLower) || isAuthorizedAdminEmail(emailLower))) return "admin";
+  if (emailLower && isTeacherLoginEmail(emailLower)) return "teacher";
   const val = String(rawRole || "").trim().toLowerCase();
   if (val === "admin" || val === "teacher" || val === "educator" || val === "parent" || val === "student") {
     return val;
@@ -1560,21 +1581,32 @@ async function ensureCanonicalUserProfile(
         ? extra.subjects.map((s: any) => String(s).trim()).filter(Boolean).join(", ")
         : extra.subjects
       : existingProf?.subjects || snap.subjects || meta.subjects;
-  const subjects = typeof rawSubjects === "string" && rawSubjects.trim() ? rawSubjects.trim() : null;
+  const subjects =
+    typeof rawSubjects === "string" && rawSubjects.trim()
+      ? rawSubjects.trim()
+      : isTeacherLoginEmail(email)
+      ? "Physics, Chemistry, Mathematics, Integrated Science"
+      : null;
   const dob = firstNonEmptyString(extra.dob, existingProf?.dob, snap.dob, meta.dob);
   const title = firstNonEmptyString(
     extra.title,
     existingProf?.title,
     snap.title,
     meta.title,
-    fieldOfStudy ? `${fieldOfStudy} Scholar` : curriculum ? `${curriculum} Learner` : role === "teacher" ? "Faculty Educator" : null
+    role === "teacher" || role === "educator"
+      ? "Senior STEM Educator"
+      : fieldOfStudy
+      ? `${fieldOfStudy} Scholar`
+      : curriculum
+      ? `${curriculum} Learner`
+      : null
   );
   const institution = firstNonEmptyString(
     extra.institution,
     existingProf?.institution,
     snap.institution,
     meta.institution,
-    educationLevel ? `${educationLevel} • Edu AI` : null
+    isTeacherLoginEmail(email) ? "Bluestate Academy" : educationLevel ? `${educationLevel} • Edu AI` : null
   );
   const bio = firstNonEmptyString(extra.bio, existingProf?.bio, snap.bio, meta.bio);
   const username =
@@ -5697,6 +5729,89 @@ app.post("/api/presigned-url", async (req, res) => {
   }
 });
 
+const b2ResolvedMetaCache = new Map<
+  string,
+  { s3Key: string; size: number; contentType: string; ts: number }
+>();
+const B2_META_CACHE_TTL_MS = 10 * 60 * 1000;
+
+function parseHttpRange(
+  rangeHeader: string | undefined,
+  totalSize: number
+): { start: number; end: number } | "unsatisfiable" | null {
+  if (!rangeHeader || typeof rangeHeader !== "string" || totalSize <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return null;
+  const [, startStr, endStr] = match;
+  if (!startStr && !endStr) return null;
+
+  let start: number;
+  let end: number;
+  if (!startStr) {
+    const suffixLen = parseInt(endStr, 10);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) return "unsatisfiable";
+    start = Math.max(0, totalSize - suffixLen);
+    end = totalSize - 1;
+  } else {
+    start = parseInt(startStr, 10);
+    end = endStr ? parseInt(endStr, 10) : totalSize - 1;
+  }
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize) {
+    return "unsatisfiable";
+  }
+  end = Math.min(end, totalSize - 1);
+  if (end < start) return "unsatisfiable";
+  return { start, end };
+}
+
+function toNodeReadableStream(body: any): Readable | null {
+  if (!body) return null;
+  if (typeof body.pipe === "function") return body as Readable;
+  if (typeof body.getReader === "function") {
+    return Readable.fromWeb(body as any);
+  }
+  return Readable.from(body as AsyncIterable<any>);
+}
+
+async function resolveB2ObjectMeta(
+  s3: S3Client,
+  bucket: string,
+  safeKey: string,
+  strippedUploadsKey: string
+): Promise<{ s3Key: string; size: number; contentType: string } | null> {
+  const cacheKey = `${bucket}:${safeKey}`;
+  const cached = b2ResolvedMetaCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < B2_META_CACHE_TTL_MS) {
+    return { s3Key: cached.s3Key, size: cached.size, contentType: cached.contentType };
+  }
+
+  const candidates = getB2CandidateKeys(safeKey, strippedUploadsKey);
+  const attempts = candidates.map(async (s3Key) => {
+    const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: s3Key }));
+    const size = typeof head.ContentLength === "number" ? head.ContentLength : 0;
+    const contentType = head.ContentType || "";
+    return { s3Key, size, contentType };
+  });
+
+  try {
+    const results = await Promise.allSettled(attempts);
+    for (let i = 0; i < candidates.length; i++) {
+      const r = results[i];
+      if (r.status === "fulfilled") {
+        b2ResolvedMetaCache.set(cacheKey, { ...r.value, ts: Date.now() });
+        if (b2ResolvedMetaCache.size > 1500) {
+          const oldest = b2ResolvedMetaCache.keys().next().value;
+          if (oldest) b2ResolvedMetaCache.delete(oldest);
+        }
+        return r.value;
+      }
+    }
+  } catch (_) {}
+
+  return null;
+}
+
 app.get("/api/download/exists", async (req, res) => {
   const { key } = req.query;
   if (!key || typeof key !== "string") {
@@ -5736,16 +5851,16 @@ app.get("/api/download/exists", async (req, res) => {
 
   const s3 = getS3Client();
   if (s3 && B2_BUCKET_NAME) {
-    for (const s3Key of getB2CandidateKeys(safeKey, strippedUploadsKey)) {
-      try {
-        const head = await s3.send(new HeadObjectCommand({ Bucket: B2_BUCKET_NAME, Key: s3Key }));
-        if ((expectsPdf || expectsEpub) && typeof head.ContentLength === "number" && head.ContentLength < 64) {
-          return res.json({ available: false, reason: expectsPdf ? "invalid-pdf" : "invalid-epub" });
-        }
-        if (expectsPdf || expectsEpub) {
-          const rangeEnd = Math.min(1023, Math.max(63, (head.ContentLength || 1024) - 1));
+    const meta = await resolveB2ObjectMeta(s3, B2_BUCKET_NAME, safeKey, strippedUploadsKey);
+    if (meta) {
+      if ((expectsPdf || expectsEpub) && meta.size > 0 && meta.size < 64) {
+        return res.json({ available: false, reason: expectsPdf ? "invalid-pdf" : "invalid-epub" });
+      }
+      if (expectsPdf || expectsEpub) {
+        try {
+          const rangeEnd = Math.min(1023, Math.max(63, (meta.size || 1024) - 1));
           const peekRes = await s3.send(
-            new GetObjectCommand({ Bucket: B2_BUCKET_NAME, Key: s3Key, Range: `bytes=0-${rangeEnd}` })
+            new GetObjectCommand({ Bucket: B2_BUCKET_NAME, Key: meta.s3Key, Range: `bytes=0-${rangeEnd}` })
           );
           const peekChunks: any[] = [];
           if (peekRes.Body) {
@@ -5758,9 +5873,9 @@ app.get("/api/download/exists", async (req, res) => {
           if (expectsEpub && (peekBuf.length < 4 || peekBuf[0] !== 0x50 || peekBuf[1] !== 0x4b)) {
             return res.json({ available: false, reason: "invalid-epub" });
           }
-        }
-        return res.json({ available: true, source: "b2" });
-      } catch (_) {}
+        } catch (_) {}
+      }
+      return res.json({ available: true, source: "b2", size: meta.size });
     }
   }
 
@@ -5769,16 +5884,18 @@ app.get("/api/download/exists", async (req, res) => {
     const noAvatarsPrefix = safeKey.replace(/^avatars\/+/, "");
     const noWorkspacePrefix = safeKey.replace(/^workspace-files\/+/, "");
     const keyVariants = Array.from(new Set([safeKey, noAvatarsPrefix, noWorkspacePrefix, strippedUploadsKey, filename]));
-    for (const bucket of ["books", "avatars", "workspace-files", "uploads", "public"]) {
-      for (const variant of keyVariants) {
-        try {
-          const { data: existsFlag } = await sb.storage.from(bucket).exists(variant);
-          if (existsFlag) {
-            return res.json({ available: true, source: "supabase" });
-          }
-        } catch (_) {}
-      }
-    }
+    const buckets = ["books", "avatars", "workspace-files", "uploads", "public"];
+    const checks = buckets.flatMap((bucket) =>
+      keyVariants.map(async (variant) => {
+        const { data: existsFlag } = await sb.storage.from(bucket).exists(variant);
+        if (existsFlag) return true;
+        throw new Error("not-found");
+      })
+    );
+    try {
+      await Promise.any(checks);
+      return res.json({ available: true, source: "supabase" });
+    } catch (_) {}
   }
 
   const isUploadedCloudKey =
@@ -5793,6 +5910,56 @@ app.get("/api/download/exists", async (req, res) => {
   }
 
   return res.json({ available: false, source: "missing" });
+});
+
+app.head("/api/download", async (req, res) => {
+  const { key } = req.query;
+  if (!key || typeof key !== "string") {
+    return res.status(400).end();
+  }
+  const safeKey = sanitizeB2ObjectKey(key);
+  if (!safeKey) return res.status(400).end();
+  const strippedUploadsKey = safeKey.replace(/^uploads\/+/, "");
+  const filename = safeKey.split("/").pop() || "download";
+  const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
+  const candidateLocalPaths = Array.from(
+    new Set([
+      path.resolve(resolvedUploadsDir, safeKey),
+      path.resolve(resolvedUploadsDir, strippedUploadsKey),
+    ])
+  ).filter((p) => p.startsWith(resolvedUploadsDir + path.sep));
+
+  const existingLocalPath = candidateLocalPaths.find((p) => {
+    try {
+      return fs.existsSync(p) && fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+  const expectedMime = getMimeType(filename);
+
+  if (existingLocalPath) {
+    const stat = fs.statSync(existingLocalPath);
+    res.setHeader("Content-Type", expectedMime);
+    res.setHeader("Content-Length", stat.size);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.status(200).end();
+  }
+
+  const s3 = getS3Client();
+  if (s3 && B2_BUCKET_NAME) {
+    const meta = await resolveB2ObjectMeta(s3, B2_BUCKET_NAME, safeKey, strippedUploadsKey);
+    if (meta) {
+      res.setHeader("Content-Type", meta.contentType || expectedMime);
+      if (meta.size > 0) res.setHeader("Content-Length", meta.size);
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      return res.status(200).end();
+    }
+  }
+
+  return res.status(404).end();
 });
 
 app.get("/api/download", async (req, res) => {
@@ -5826,6 +5993,7 @@ app.get("/api/download", async (req, res) => {
   const expectedMime = getMimeType(filename);
   const expectsPdf = expectedMime === "application/pdf" && req.query.fallback !== "summary";
   const expectsEpub = expectedMime === "application/epub+zip";
+  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined;
 
   const wantsEpub =
     req.query.format === 'epub' ||
@@ -5852,6 +6020,7 @@ app.get("/api/download", async (req, res) => {
           const epubFilename = `${filename.replace(/\.pdf$/i, '')}.epub`;
           res.setHeader('Content-Type', 'application/epub+zip');
           res.setHeader('Content-Length', epubBuf.length);
+          res.setHeader('Accept-Ranges', 'bytes');
           res.setHeader('Cache-Control', 'private, max-age=3600');
           res.setHeader('Content-Disposition', buildSafeContentDisposition('inline', epubFilename));
           return res.send(epubBuf);
@@ -5860,7 +6029,7 @@ app.get("/api/download", async (req, res) => {
     }
   }
 
-  // 1. Check local persistent storage first
+  // 1. Check local persistent storage first (with full HTTP Range support for instant PDF streaming)
   if (existingLocalPath) {
     try {
       if (expectsPdf && !isValidPdfFileOnDisk(existingLocalPath)) {
@@ -5871,74 +6040,176 @@ app.get("/api/download", async (req, res) => {
         const mimeType = expectedMime;
         const stat = fs.statSync(existingLocalPath);
         res.setHeader('Content-Type', mimeType);
-        res.setHeader('Content-Length', stat.size);
+        res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Cache-Control', 'public, max-age=86400');
         res.setHeader(
           'Content-Disposition',
           buildSafeContentDisposition(inline === 'true' || mimeType.startsWith('image/') ? 'inline' : 'attachment', filename)
         );
-        return fs.createReadStream(existingLocalPath).pipe(res);
+
+        const parsedRange = parseHttpRange(rangeHeader, stat.size);
+        if (parsedRange === 'unsatisfiable') {
+          res.setHeader('Content-Range', `bytes */${stat.size}`);
+          return res.status(416).end();
+        }
+        if (parsedRange) {
+          const { start, end } = parsedRange;
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+          res.setHeader('Content-Length', end - start + 1);
+          const stream = fs.createReadStream(existingLocalPath, { start, end });
+          res.on('close', () => stream.destroy());
+          return stream.pipe(res);
+        }
+
+        res.setHeader('Content-Length', stat.size);
+        const stream = fs.createReadStream(existingLocalPath);
+        res.on('close', () => stream.destroy());
+        return stream.pipe(res);
       }
     } catch (readErr) {
       console.error("[Storage] Error streaming local file:", readErr);
     }
   }
 
-  // 2. If not local, try remote B2 bucket
+  // 2. If not local, stream from remote B2 bucket (supporting HTTP Range 206 so PDF.js only downloads needed pages!)
   const s3 = getS3Client();
   let corruptBinaryDetected = false;
   if (s3 && B2_BUCKET_NAME) {
-    for (const s3Key of getB2CandidateKeys(safeKey, strippedUploadsKey)) {
+    const meta = await resolveB2ObjectMeta(s3, B2_BUCKET_NAME, safeKey, strippedUploadsKey);
+    if (meta) {
       try {
-        const command = new GetObjectCommand({
+        const parsedRange = meta.size > 0 ? parseHttpRange(rangeHeader, meta.size) : null;
+        if (parsedRange === 'unsatisfiable') {
+          res.setHeader('Content-Range', `bytes */${meta.size}`);
+          return res.status(416).end();
+        }
+
+        const getCmdInput: { Bucket: string; Key: string; Range?: string } = {
           Bucket: B2_BUCKET_NAME,
-          Key: s3Key,
-        });
+          Key: meta.s3Key,
+        };
+        if (parsedRange) {
+          getCmdInput.Range = `bytes=${parsedRange.start}-${parsedRange.end}`;
+        }
 
-        const response = await s3.send(command);
+        const response = await s3.send(new GetObjectCommand(getCmdInput));
+        const nodeStream = toNodeReadableStream(response.Body);
+        if (nodeStream) {
+          const mimeType = response.ContentType || meta.contentType || expectedMime;
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader(
+            'Content-Disposition',
+            buildSafeContentDisposition(inline === 'true' || mimeType.startsWith('image/') ? 'inline' : 'attachment', filename)
+          );
 
-        if (response.Body) {
+          if (parsedRange) {
+            const total = meta.size;
+            const respRange = response.ContentRange || `bytes ${parsedRange.start}-${parsedRange.end}/${total}`;
+            const chunkLen = typeof response.ContentLength === 'number'
+              ? response.ContentLength
+              : parsedRange.end - parsedRange.start + 1;
+            res.status(206);
+            res.setHeader('Content-Range', respRange);
+            res.setHeader('Content-Length', chunkLen);
+            res.on('close', () => nodeStream.destroy());
+            return nodeStream.pipe(res);
+          }
+
+          // Full-file stream: inspect first chunk for magic header before committing headers, and tee to disk cache asynchronously
+          const totalLen = typeof response.ContentLength === 'number' ? response.ContentLength : meta.size;
+          const shouldCacheToDisk = totalLen > 0 && totalLen <= 80 * 1024 * 1024;
+          const tmpDiskPath = shouldCacheToDisk ? `${localFilePath}.${process.pid}.${Date.now()}.tmp` : null;
+          let tmpWriteStream: fs.WriteStream | null = null;
+          let headersSent = false;
+          let inspectedFirstChunk = false;
+          let aborted = false;
+
+          const cleanupTmp = () => {
+            if (tmpWriteStream) {
+              try { tmpWriteStream.destroy(); } catch (_) {}
+              tmpWriteStream = null;
+            }
+            if (tmpDiskPath) {
+              try { if (fs.existsSync(tmpDiskPath)) fs.unlinkSync(tmpDiskPath); } catch (_) {}
+            }
+          };
+
+          res.on('close', () => {
+            aborted = true;
+            nodeStream.destroy();
+            cleanupTmp();
+          });
+
           try {
-            const chunks: any[] = [];
-            for await (const chunk of (response.Body as any)) {
-              chunks.push(chunk);
-            }
-            const buffer = Buffer.concat(chunks);
-
-            if ((expectsPdf && !isValidPdfBufferStructure(buffer)) || (expectsEpub && !isValidEpubBufferHeader(buffer))) {
-              corruptBinaryDetected = true;
-              console.warn(`[Storage] Rejected invalid ${expectsPdf ? "PDF" : "EPUB"} structure from B2 key ${s3Key} (${buffer.length} bytes)`);
-              continue;
-            }
-
-            const mimeType = response.ContentType || expectedMime;
-            res.setHeader('Content-Type', mimeType);
-            res.setHeader('Content-Length', buffer.length);
-            res.setHeader('Cache-Control', 'public, max-age=86400');
-            res.setHeader(
-              'Content-Disposition',
-              buildSafeContentDisposition(inline === 'true' || mimeType.startsWith('image/') ? 'inline' : 'attachment', filename)
-            );
-
-            // Cache to local disk so future requests are instant 0ms
-            try {
-              const localDir = path.dirname(localFilePath);
-              if (!fs.existsSync(localDir)) {
-                fs.mkdirSync(localDir, { recursive: true });
+            for await (const rawChunk of nodeStream) {
+              if (aborted) break;
+              const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+              if (!inspectedFirstChunk) {
+                inspectedFirstChunk = true;
+                if (
+                  (expectsPdf && chunk.length >= 5 && !chunk.subarray(0, Math.min(chunk.length, 1024)).includes(Buffer.from("%PDF-"))) ||
+                  (expectsEpub && chunk.length >= 2 && (chunk[0] !== 0x50 || chunk[1] !== 0x4b))
+                ) {
+                  corruptBinaryDetected = true;
+                  nodeStream.destroy();
+                  cleanupTmp();
+                  break;
+                }
+                if (totalLen > 0) res.setHeader('Content-Length', totalLen);
+                headersSent = true;
+                if (tmpDiskPath) {
+                  try {
+                    fs.mkdirSync(path.dirname(localFilePath), { recursive: true });
+                    tmpWriteStream = fs.createWriteStream(tmpDiskPath);
+                  } catch (_) {
+                    tmpWriteStream = null;
+                  }
+                }
               }
-              fs.writeFileSync(localFilePath, buffer);
-            } catch (cacheErr) {
-              console.warn("[Storage] Error caching remote file to disk:", cacheErr);
+              if (tmpWriteStream) {
+                tmpWriteStream.write(chunk);
+              }
+              if (!res.write(chunk)) {
+                await new Promise<void>((resolve) => res.once('drain', resolve));
+              }
             }
 
-            return res.end(buffer);
+            if (corruptBinaryDetected && !headersSent) {
+              // Fall through to fallbacks / 422
+            } else {
+              if (tmpWriteStream && tmpDiskPath) {
+                await new Promise<void>((resolve) => tmpWriteStream!.end(resolve));
+                tmpWriteStream = null;
+                try {
+                  const validOnDisk =
+                    (!expectsPdf || isValidPdfFileOnDisk(tmpDiskPath)) &&
+                    (!expectsEpub || isValidEpubFileOnDisk(tmpDiskPath));
+                  if (validOnDisk) {
+                    fs.renameSync(tmpDiskPath, localFilePath);
+                  } else {
+                    fs.unlinkSync(tmpDiskPath);
+                  }
+                } catch (_) {
+                  cleanupTmp();
+                }
+              }
+              return res.end();
+            }
           } catch (streamErr) {
-            console.error("[Storage] Error reading stream from B2:", streamErr);
-            return (response.Body as any).pipe(res);
+            cleanupTmp();
+            console.error("[Storage] Error streaming from B2:", streamErr);
+            if (!headersSent) {
+              // Fall through
+            } else {
+              return res.end();
+            }
           }
         }
       } catch (error: any) {
-        console.warn(`[Storage] Remote B2 fetch for ${s3Key} notice:`, error.message || error);
+        console.warn(`[Storage] Remote B2 fetch for ${meta.s3Key} notice:`, error.message || error);
       }
     }
   }
@@ -5975,11 +6246,60 @@ app.get("/api/download", async (req, res) => {
               })).catch(() => {});
             }
             res.setHeader('Content-Type', mimeType);
-            res.setHeader('Content-Length', buffer.length);
+            res.setHeader('Accept-Ranges', 'bytes');
             res.setHeader('Cache-Control', 'public, max-age=86400');
-            res.setHeader('Content-Disposition', `${inline === 'true' || mimeType.startsWith('image/') ? 'inline' : 'attachment'}; filename="${filename}"`);
+            res.setHeader('Content-Disposition', buildSafeContentDisposition(inline === 'true' || mimeType.startsWith('image/') ? 'inline' : 'attachment', filename));
+            const parsedRange = parseHttpRange(rangeHeader, buffer.length);
+            if (parsedRange === 'unsatisfiable') {
+              res.setHeader('Content-Range', `bytes */${buffer.length}`);
+              return res.status(416).end();
+            }
+            if (parsedRange) {
+              const slice = buffer.subarray(parsedRange.start, parsedRange.end + 1);
+              res.status(206);
+              res.setHeader('Content-Range', `bytes ${parsedRange.start}-${parsedRange.end}/${buffer.length}`);
+              res.setHeader('Content-Length', slice.length);
+              return res.end(slice);
+            }
+            res.setHeader('Content-Length', buffer.length);
             return res.end(buffer);
           }
+        } catch (_) {}
+      }
+    }
+  }
+
+  // 2c. Public HTTP / S3 endpoint streaming fallback (with Range pass-through, no full-file buffering!)
+  if (B2_BUCKET_NAME) {
+    for (const s3Key of getB2CandidateKeys(safeKey, strippedUploadsKey)) {
+      const publicB2Url = `https://${B2_BUCKET_NAME}.s3.${process.env.B2_REGION || "us-west-004"}.backblazeb2.com/${s3Key}`;
+      try {
+        const directResp = await fetch(publicB2Url, {
+          headers: rangeHeader ? { Range: rangeHeader } : undefined,
+        });
+        if (directResp.ok || directResp.status === 206) {
+          const mimeType = directResp.headers.get("content-type") || expectedMime;
+          const contentLen = directResp.headers.get("content-length");
+          const contentRange = directResp.headers.get("content-range");
+          res.status(directResp.status);
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', directResp.headers.get("accept-ranges") || 'bytes');
+          if (contentRange) res.setHeader('Content-Range', contentRange);
+          if (contentLen) res.setHeader('Content-Length', contentLen);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Content-Disposition', buildSafeContentDisposition(inline === 'true' || mimeType.startsWith('image/') ? 'inline' : 'attachment', filename));
+          const webReadable = toNodeReadableStream(directResp.body);
+          if (webReadable) {
+            res.on('close', () => webReadable.destroy());
+            return webReadable.pipe(res);
+          }
+        }
+      } catch (_) {}
+
+      // Only issue 302 redirect on full non-range requests when direct streaming wasn't available
+      if (!rangeHeader && req.query.redirect !== 'false') {
+        try {
+          return res.redirect(302, publicB2Url);
         } catch (_) {}
       }
     }
@@ -7601,6 +7921,732 @@ Behavioral Persona:
     }
   });
 
+  // ============================================================================
+  // EduAI Teacher Portal Protected API Routes
+  // ============================================================================
+  async function requireTeacherAuth(req: express.Request, res: express.Response) {
+    const auth = await requireSocialAuth(req, res);
+    if (!auth) return null;
+    const privSb = getServerSupabase() || auth.sb;
+    let canonical: any = null;
+    try {
+      canonical = await ensureCanonicalUserProfile(auth.user, privSb);
+    } catch (_) {}
+
+    const role = String(canonical?.role || auth.user?.user_metadata?.role || "").trim().toLowerCase();
+    const allowed =
+      isTeacherAccount(auth.user, canonical) ||
+      role === "admin" ||
+      isAuthorizedAdminEmail(auth.user?.email);
+
+    if (!allowed) {
+      res.status(403).json({
+        error: "Teacher Portal access requires a Teacher or Educator account.",
+      });
+      return null;
+    }
+
+    return { ...auth, privSb, canonical };
+  }
+
+  app.get("/api/teacher/workspace", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const workspace = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name || auth.user.user_metadata?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      try {
+        await hydrateDirectoryFromSupabase(auth.privSb);
+      } catch (_) {}
+      const directoryStudents = listRegisteredStudentsForTeacher(auth.user.id);
+      return res.json({ workspace, directoryStudents });
+    } catch (err: any) {
+      console.error("[TeacherPortal] Load error:", err?.message || err);
+      return res.status(500).json({ error: "Failed to load teacher workspace." });
+    }
+  });
+
+  app.post("/api/teacher/classrooms", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { name, subject, gradeOrForm, curriculum, schedule, room } = req.body || {};
+      if (!String(name || "").trim() || !String(subject || "").trim()) {
+        return res.status(400).json({ error: "Classroom name and subject are required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const classroom = createClassroomInWorkspace(ws, {
+        name,
+        subject,
+        gradeOrForm,
+        curriculum: curriculum === "CBC" ? "CBC" : "KCSE",
+        schedule,
+        room,
+      });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ classroom, workspace: ws });
+    } catch (err: any) {
+      console.error("[TeacherPortal] Create classroom error:", err?.message || err);
+      return res.status(500).json({ error: "Failed to create classroom." });
+    }
+  });
+
+  app.post("/api/teacher/classrooms/:classId/lessons", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { topic, scheduledFor, room, durationMinutes } = req.body || {};
+      if (!String(topic || "").trim()) {
+        return res.status(400).json({ error: "Lesson topic is required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const lesson = addLessonToClassroom(ws, req.params.classId, {
+        topic,
+        scheduledFor,
+        room,
+        durationMinutes,
+      });
+      if (!lesson) return res.status(404).json({ error: "Classroom not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ lesson, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to schedule lesson." });
+    }
+  });
+
+  app.patch("/api/teacher/classrooms/:classId/lessons/:lessonId", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const status = req.body?.status === "taught" ? "taught" : "upcoming";
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const lesson = toggleLessonStatusInWorkspace(ws, req.params.classId, req.params.lessonId, status);
+      if (!lesson) return res.status(404).json({ error: "Lesson not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ lesson, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to update lesson status." });
+    }
+  });
+
+  app.post("/api/teacher/classrooms/:classId/groups", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { name, focus, description, studentIds } = req.body || {};
+      if (!String(name || "").trim()) {
+        return res.status(400).json({ error: "Learning group name is required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const group = createLearningGroupInWorkspace(ws, req.params.classId, {
+        name,
+        focus: focus || "Core",
+        description: description || "",
+        studentIds: Array.isArray(studentIds) ? studentIds : [],
+      });
+      if (!group) return res.status(404).json({ error: "Classroom not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ group, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to create learning group." });
+    }
+  });
+
+  app.post("/api/teacher/classrooms/:classId/students", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { id, name, email, admissionNo, groupId, parentName, parentEmail, parentPhone } = req.body || {};
+      if (!String(name || "").trim()) {
+        return res.status(400).json({ error: "Student name is required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const student = enrollStudentInWorkspace(ws, req.params.classId, {
+        id,
+        name,
+        email,
+        admissionNo,
+        groupId,
+        parentName,
+        parentEmail,
+        parentPhone,
+      });
+      if (!student) return res.status(404).json({ error: "Classroom not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ student, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to enroll student." });
+    }
+  });
+
+  app.patch("/api/teacher/students/:studentId/group", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const groupId = req.body?.groupId ? String(req.body.groupId) : null;
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const student = assignStudentGroupInWorkspace(ws, req.params.studentId, groupId);
+      if (!student) return res.status(404).json({ error: "Student or learning group not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ student, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to update student learning group." });
+    }
+  });
+
+  app.post("/api/teacher/assignments", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { title, description, classId, type, dueDate, distributed, objectiveQuestions, writtenPrompt, writtenMaxPoints } = req.body || {};
+      if (!String(title || "").trim() || !String(classId || "").trim()) {
+        return res.status(400).json({ error: "Assignment title and target classroom are required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const assignment = createAssignmentInWorkspace(ws, {
+        title,
+        description,
+        classId,
+        type,
+        dueDate,
+        distributed,
+        objectiveQuestions,
+        writtenPrompt,
+        writtenMaxPoints,
+      });
+      if (!assignment) return res.status(404).json({ error: "Classroom not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ assignment, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to create assignment." });
+    }
+  });
+
+  app.post("/api/teacher/assignments/:assignmentId/submissions", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { studentId, objectiveAnswers, writtenPromptResponse } = req.body || {};
+      if (!String(studentId || "").trim()) {
+        return res.status(400).json({ error: "Student ID is required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const submission = recordSubmissionInWorkspace(ws, req.params.assignmentId, {
+        studentId,
+        objectiveAnswers,
+        writtenPromptResponse,
+      });
+      if (!submission) return res.status(404).json({ error: "Assignment or student not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ submission, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to record submission." });
+    }
+  });
+
+  app.patch("/api/teacher/assignments/:assignmentId/submissions/:submissionId/grade", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { writtenScore, teacherFeedback } = req.body || {};
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const submission = gradeWrittenSubmissionInWorkspace(
+        ws,
+        req.params.assignmentId,
+        req.params.submissionId,
+        {
+          writtenScore: Number(writtenScore) || 0,
+          teacherFeedback: String(teacherFeedback || ""),
+        }
+      );
+      if (!submission) return res.status(404).json({ error: "Submission not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ submission, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to grade written response." });
+    }
+  });
+
+  app.post("/api/teacher/resources/share", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { title, resourceType, bookId, subject, curriculum, targetClassId, targetGroupId, notes } = req.body || {};
+      if (!String(title || "").trim() || !String(targetClassId || "").trim()) {
+        return res.status(400).json({ error: "Resource title and target classroom are required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const item = shareResourceInWorkspace(ws, {
+        title,
+        resourceType: resourceType || "book",
+        bookId,
+        subject,
+        curriculum: curriculum === "CBC" ? "CBC" : "KCSE",
+        targetClassId,
+        targetGroupId,
+        notes,
+      });
+      if (!item) return res.status(404).json({ error: "Target classroom not found." });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ resource: item, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to share resource." });
+    }
+  });
+
+  app.post("/api/teacher/communication", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const { channel, classId, studentId, recipientName, recipientEmail, title, body } = req.body || {};
+      if (!String(title || "").trim() || !String(body || "").trim()) {
+        return res.status(400).json({ error: "Message subject/title and body are required." });
+      }
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const communication = recordCommunicationInWorkspace(ws, {
+        channel: channel || "announcement",
+        classId,
+        studentId,
+        recipientName,
+        recipientEmail,
+        title,
+        body,
+      });
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      return res.json({ communication, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to send communication." });
+    }
+  });
+
+  app.patch("/api/teacher/profile", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const patch = req.body || {};
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      const updated = updateTeacherProfileInWorkspace(ws, patch);
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+      try {
+        await ensureCanonicalUserProfile(auth.user, auth.privSb, {
+          extraPatch: {
+            full_name: updated.fullName,
+            title: updated.title,
+            institution: updated.assignedSchool,
+            subjects: updated.assignedSubjects,
+            bio: updated.bio,
+            role: auth.canonical?.role === "admin" ? "admin" : "teacher",
+          },
+        });
+      } catch (_) {}
+      return res.json({ profile: updated, workspace: ws });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to update teacher profile." });
+    }
+  });
+
+  app.post("/api/teacher/ai-assist", async (req, res) => {
+    const auth = await requireTeacherAuth(req, res);
+    if (!auth) return;
+    try {
+      const {
+        mode = "lesson_plan",
+        classId,
+        subject = "Physics",
+        curriculum = "KCSE",
+        gradeOrForm = "Form 3",
+        topic = "",
+        extraInstructions = "",
+        questionCount = 4,
+      } = req.body || {};
+
+      const cleanTopic = String(topic || "").trim();
+      if (!cleanTopic) {
+        return res.status(400).json({ error: "Please specify a topic or concept." });
+      }
+
+      const ws = await readTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        teacherId: auth.user.id,
+        email: auth.canonical?.email || auth.user.email,
+        fullName: auth.canonical?.full_name,
+        existingProfile: auth.canonical,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+
+      const targetClass = classId ? ws.classrooms.find((c) => c.id === classId) : undefined;
+      const effectiveSubject = String(targetClass?.subject || subject || "General Science").trim();
+      const effectiveCurriculum = String(targetClass?.curriculum || curriculum || "KCSE").trim();
+      const effectiveGrade = String(targetClass?.gradeOrForm || gradeOrForm || "Form 3").trim();
+
+      const retrieval = await retrieveCurriculumSources({
+        query: `${effectiveCurriculum} ${effectiveGrade} ${effectiveSubject} ${cleanTopic}`,
+        academicProfile: {
+          curriculum: effectiveCurriculum,
+          educationLevel: effectiveGrade,
+          subjects: [effectiveSubject],
+        },
+        uploadsDir: UPLOADS_DIR,
+        supabase: auth.privSb,
+        maxResults: 4,
+      });
+
+      const groundingSection = buildCurriculumGroundingPromptSection(retrieval);
+      const safeMode = String(mode || "lesson_plan") as any;
+      const qCount = Math.max(2, Math.min(8, Number(questionCount) || 4));
+
+      const modeInstructions: Record<string, string> = {
+        lesson_plan: `Design a complete, classroom-ready ${effectiveCurriculum} (${effectiveGrade}) ${effectiveSubject} lesson plan on "${cleanTopic}". Include: 1) Learning Outcomes, 2) Apparatus & Curriculum Resources, 3) 40-60 min Paced Lesson Phases (Hook, Concept Development, Guided Practice, Differentiation for Foundation/Accelerated learners, Plenary Check), and 4) Homework / Exit Ticket.`,
+        explain_concept: `Provide a crystal-clear pedagogical breakdown of the difficult ${effectiveSubject} concept "${cleanTopic}" for a teacher teaching ${effectiveCurriculum} (${effectiveGrade}). Include: 1) Core Intuition & Real-World Kenyan Context Analogy, 2) Step-by-Step Formal Explanation (with LaTeX formulas where relevant), 3) Common Student Misconceptions & How to Correct Them, and 4) Quick Board Diagram Sketch / Verbal Walkthrough.`,
+        teaching_examples: `Create 4 progressive, worked teaching examples on "${cleanTopic}" for ${effectiveCurriculum} (${effectiveGrade}) ${effectiveSubject} — moving from Concrete/Everyday Intuition -> Guided Board Problem -> Standard Exam Problem -> Extension Challenge. Show complete step-by-step teacher commentary and mark-scheme checkpoints.`,
+        revision_material: `Build a concise, high-retention revision guide and worksheet on "${cleanTopic}" for ${effectiveCurriculum} (${effectiveGrade}) ${effectiveSubject}. Include: Key Definitions, Formula Sheet / Quick Rules, Common Pitfalls, 5 Active Recall Prompts, and 2 Exam-Style Practice Prompts with marking notes.`,
+        quiz_exam: `Generate BOTH a teacher summary AND a valid JSON object containing ${qCount} curriculum-aligned multiple-choice questions plus 1 written exam question on "${cleanTopic}" (${effectiveCurriculum} ${effectiveGrade} ${effectiveSubject}).
+Return strictly valid JSON with keys:
+- "summary": short markdown overview of what the assessment tests
+- "writtenPrompt": string (one structured open-ended exam question)
+- "writtenMaxPoints": number (e.g. 6)
+- "questions": array of { "prompt": string, "options": [string, string, string, string], "correctIndex": number (0-3), "points": number (2), "explanation": string }`,
+      };
+
+      const systemPrompt = `You are EduAI Teacher Assistant, an expert Kenyan CBC & KCSE instructional designer helping ${ws.profile.fullName} at ${ws.profile.assignedSchool}.
+${groundingSection}
+Always preserve complete factual & mathematical accuracy. Format mathematical or chemical formulas cleanly with LaTeX ($...$ or $$...$$) where helpful.`;
+
+      const userPrompt = `${modeInstructions[safeMode] || modeInstructions.lesson_plan}
+${extraInstructions ? `\nTeacher Notes / Differentiation Focus: ${String(extraInstructions).trim()}` : ""}`;
+
+      const wantJson = safeMode === "quiz_exam";
+      let rawOutput = "";
+
+      if (isQwenConfigured()) {
+        try {
+          const qwenRes = await generateQwenCompletion({
+            systemPrompt,
+            messages: [{ role: "user", content: userPrompt }],
+            jsonMode: wantJson,
+            speedMode: "fast",
+            maxTokens: 2400,
+          });
+          rawOutput = qwenRes.text || "";
+        } catch (qErr: any) {
+          console.warn("[TeacherAI] Qwen fallback check:", qErr?.message || qErr);
+        }
+      }
+
+      if (!rawOutput) {
+        const { apiKey } = getUsableServerGeminiKey();
+        if (apiKey) {
+          const ai = new GoogleGenAI({
+            apiKey,
+            httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+          });
+          for (const modelName of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
+            try {
+              const resp = await ai.models.generateContent({
+                model: modelName,
+                contents: userPrompt,
+                config: {
+                  systemInstruction: systemPrompt,
+                  ...(wantJson ? { responseMimeType: "application/json" } : {}),
+                },
+              });
+              if (resp?.text) {
+                rawOutput = resp.text;
+                break;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (!rawOutput && process.env.ANTHROPIC_API_KEY) {
+        try {
+          const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+          const resp = await anthropic.messages.create({
+            model: "claude-3-7-sonnet-latest",
+            max_tokens: 2048,
+            system: systemPrompt,
+            messages: [{ role: "user", content: userPrompt }],
+          });
+          rawOutput = resp.content[0]?.type === "text" ? resp.content[0].text : "";
+        } catch (_) {}
+      }
+
+      if (!rawOutput) {
+        return res.status(503).json({
+          error: "AI Teaching Assistant is temporarily unavailable. Check server AI provider keys.",
+        });
+      }
+
+      let formattedContent = rawOutput.trim();
+      let quizQuestions: any[] | undefined;
+      let writtenPrompt = "";
+      let writtenMaxPoints = 6;
+
+      if (wantJson) {
+        try {
+          const cleaned = rawOutput.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+          const match = cleaned.match(/\{[\s\S]*\}/);
+          const parsed = JSON.parse(match ? match[0] : cleaned);
+          if (Array.isArray(parsed?.questions)) {
+            quizQuestions = parsed.questions.map((q: any, idx: number) => ({
+              id: `ai_q_${Date.now()}_${idx}`,
+              prompt: String(q?.prompt || "").trim(),
+              options: Array.isArray(q?.options) ? q.options.map((o: any) => String(o || "").trim()).slice(0, 4) : [],
+              correctIndex: Math.max(0, Math.min(3, Number(q?.correctIndex) || 0)),
+              points: Math.max(1, Number(q?.points) || 2),
+              explanation: q?.explanation ? String(q.explanation).trim() : "",
+            }));
+            writtenPrompt = String(parsed?.writtenPrompt || "").trim();
+            writtenMaxPoints = Math.max(2, Number(parsed?.writtenMaxPoints) || 6);
+            const lines: string[] = [];
+            if (parsed?.summary) lines.push(String(parsed.summary), "");
+            quizQuestions.forEach((q, idx) => {
+              lines.push(`**Q${idx + 1} (${q.points} pts):** ${q.prompt}`);
+              q.options.forEach((opt: string, oIdx: number) => {
+                const letter = String.fromCharCode(65 + oIdx);
+                lines.push(`- ${letter}. ${opt}${oIdx === q.correctIndex ? " *(Key)*" : ""}`);
+              });
+              if (q.explanation) lines.push(`  _Rationale: ${q.explanation}_`);
+              lines.push("");
+            });
+            if (writtenPrompt) {
+              lines.push(`**Structured Written Question (${writtenMaxPoints} pts):** ${writtenPrompt}`);
+            }
+            formattedContent = lines.join("\n");
+          }
+        } catch (_) {}
+      }
+
+      const generation = {
+        id: `ai_${crypto.randomUUID().slice(0, 8)}`,
+        mode: safeMode,
+        classId: targetClass?.id,
+        className: targetClass?.name,
+        subject: effectiveSubject,
+        curriculum: effectiveCurriculum,
+        topic: cleanTopic,
+        prompt: String(extraInstructions || "").trim(),
+        content: formattedContent,
+        quizQuestions,
+        sources: (retrieval.sources || []).map((s: any) => ({
+          title: s.title || s.bookTitle || "EduAI Curriculum Source",
+          snippet: s.snippet || s.excerpt || "",
+        })),
+        createdAt: new Date().toISOString(),
+      };
+
+      recordAiGenerationInWorkspace(ws, generation);
+      await saveTeacherWorkspace({
+        uploadsDir: UPLOADS_DIR,
+        workspace: ws,
+        supabase: auth.privSb,
+        s3: getS3Client(),
+        b2BucketName: B2_BUCKET_NAME,
+      });
+
+      return res.json({
+        generation,
+        writtenPrompt,
+        writtenMaxPoints,
+        workspace: ws,
+      });
+    } catch (err: any) {
+      console.error("[TeacherAI] Error:", err?.message || err);
+      return res.status(500).json({ error: "Failed to generate teaching content." });
+    }
+  });
+
   // Vite middleware for development
 
 function attachSocialWebSocketServer(httpServer: http.Server): void {
@@ -7742,7 +8788,7 @@ async function reconcileAdminProfilesOnBoot() {
       const { data: rows } = await sb
         .from("profiles")
         .select("id, email, role")
-        .or("email.ilike.eduai.platform@admin.com,email.ilike.wolter@admin.com");
+        .or("email.ilike.eduai.platform@admin.com,email.ilike.wolter@admin.com,email.ilike.teacheralex.bluestate@eduai.com");
 
       if (Array.isArray(rows)) {
         for (const row of rows) {
@@ -7750,6 +8796,9 @@ async function reconcileAdminProfilesOnBoot() {
           if (emailLower === "eduai.platform@admin.com" && row.role !== "admin") {
             await sb.from("profiles").update({ role: "admin", updated_at: nowIso }).eq("id", row.id);
             await sb.auth?.admin?.updateUserById?.(row.id, { user_metadata: { role: "admin" } }).catch(() => {});
+          } else if (isTeacherLoginEmail(emailLower) && row.role !== "teacher") {
+            await sb.from("profiles").update({ role: "teacher", updated_at: nowIso }).eq("id", row.id);
+            await sb.auth?.admin?.updateUserById?.(row.id, { user_metadata: { role: "teacher" } }).catch(() => {});
           } else if (emailLower === "wolter@admin.com" && row.role === "admin") {
             await sb.from("profiles").update({ role: "student", updated_at: nowIso }).eq("id", row.id);
             await sb.auth?.admin?.updateUserById?.(row.id, { user_metadata: { role: "student" } }).catch(() => {});
@@ -7787,6 +8836,14 @@ async function reconcileAdminProfilesOnBoot() {
                 if (needsConfirm) platformConfirmed = true;
               }
               await sb.from("profiles").upsert({ id: u.id, email: u.email, role: "admin", updated_at: nowIso }, { onConflict: "id" });
+            } else if (isTeacherLoginEmail(emailLower)) {
+              const needsRole = u?.user_metadata?.role !== "teacher";
+              if (needsRole) {
+                await sb.auth.admin.updateUserById(u.id, {
+                  user_metadata: { ...(u.user_metadata || {}), role: "teacher" },
+                }).catch(() => {});
+              }
+              await sb.from("profiles").upsert({ id: u.id, email: u.email, role: "teacher", updated_at: nowIso }, { onConflict: "id" });
             } else if (emailLower === "eduai.plaform@admin.com") {
               plaformExists = true;
               plaformConfirmed = Boolean(u?.email_confirmed_at || u?.confirmed_at);
@@ -7816,6 +8873,9 @@ async function reconcileAdminProfilesOnBoot() {
           const snapEmail = String(parsed?.profileSnapshot?.email || "").trim().toLowerCase();
           if (snapEmail === "eduai.platform@admin.com" && parsed.profileSnapshot.role !== "admin") {
             parsed.profileSnapshot.role = "admin";
+            fs.writeFileSync(fpath, JSON.stringify(parsed, null, 2), "utf-8");
+          } else if (isTeacherLoginEmail(snapEmail) && parsed.profileSnapshot.role !== "teacher") {
+            parsed.profileSnapshot.role = "teacher";
             fs.writeFileSync(fpath, JSON.stringify(parsed, null, 2), "utf-8");
           } else if (snapEmail === "wolter@admin.com" && parsed.profileSnapshot.role === "admin") {
             parsed.profileSnapshot.role = "student";

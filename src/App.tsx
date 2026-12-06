@@ -36,6 +36,8 @@ import { Progress } from './components/Progress';
 import { BookStore } from './components/BookStore';
 import { Audiobooks } from './components/Audiobooks';
 import { Notifications } from './components/Notifications';
+import { TeacherPortal } from './components/TeacherPortal';
+import { isTeacherAccount } from '../shared/teacherAuth';
 import { AppleBooksLibrary, AppleBooksAudiobooks, AppleBooksBookStore, AppleBooksHome, AppleBooksGeminiAI } from './components/icons/AppleIcons';
 import { 
   Sparkles, ShoppingBag, Users, BookOpen, 
@@ -106,7 +108,7 @@ export interface SystemHealth {
 }
 
 const VALID_VIEWS: Set<ViewState> = new Set([
-  'dashboard', 'library', 'learning-path', 'edulab', 'ai-tutor', 'quizzes', 'community', 
+  'dashboard', 'teacher-portal', 'library', 'learning-path', 'edulab', 'ai-tutor', 'quizzes', 'community', 
   'chat', 'users-portal', 'settings', 'support', 'developer', 'reader', 
   'profile', 'workspace', 'admin', 'progress', 'book-store', 'audiobooks', 'notifications'
 ]);
@@ -268,6 +270,7 @@ export default function App() {
   }, []);
 
   const [books, setBooks] = useState<Book[]>(() => getPersistedBooks(mockBooks));
+  const [isBooksLoading, setIsBooksLoading] = useState<boolean>(true);
   const booksRef = useRef<Book[]>(books);
   useEffect(() => {
     booksRef.current = books;
@@ -544,6 +547,7 @@ export default function App() {
   }, [checkSystemHealth]);
 
   const loadUnifiedCatalog = useCallback(async () => {
+    setIsBooksLoading(true);
     try {
       let serverBooks: Book[] = [];
       const localDeletedRaw = safeStorage.getJSON<string[]>('edu_ai_deleted_book_ids', []);
@@ -695,6 +699,8 @@ export default function App() {
       }
     } catch (err) {
       console.warn('[App] loadUnifiedCatalog notice:', err);
+    } finally {
+      setIsBooksLoading(false);
     }
   }, [getPersistedBooks]);
 
@@ -1067,6 +1073,26 @@ export default function App() {
     return () => window.removeEventListener(SOCIAL_SESSION_REFRESHED_EVENT, onRefreshed);
   }, []);
 
+  const isTeacher = isTeacherAccount(session?.user, profile);
+  const teacherLandingRoutedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!session?.user?.id) {
+      teacherLandingRoutedRef.current = null;
+      return;
+    }
+    if (isTeacher && teacherLandingRoutedRef.current !== session.user.id) {
+      teacherLandingRoutedRef.current = session.user.id;
+      let explicitUrlView: string | null = null;
+      try {
+        explicitUrlView = new URLSearchParams(window.location.search).get('view');
+      } catch (_) {}
+      if (!explicitUrlView && currentView === 'dashboard') {
+        changeView('teacher-portal');
+      }
+    }
+  }, [session?.user?.id, isTeacher, currentView, changeView]);
+
   // Prompt newly signed-in OAuth / Phone users to select their Country, Curriculum, Level & Subjects if not configured yet
   useEffect(() => {
     const authed = Boolean(
@@ -1076,7 +1102,7 @@ export default function App() {
       session.access_token !== 'demo_token' &&
       session.access_token !== 'local_token'
     );
-    if (!authed || !profileChecked || loading) return;
+    if (!authed || !profileChecked || loading || isTeacher) return;
 
     const academic = extractUserAcademicProfile(profile, session?.user);
     const promptDismissedKey = `edu_academic_prompted_${session.user.id}`;
@@ -1084,7 +1110,7 @@ export default function App() {
       setIsAcademicModalOpen(true);
       safeSessionStorage.setItem(promptDismissedKey, '1');
     }
-  }, [session, profile, profileChecked, loading]);
+  }, [session, profile, profileChecked, loading, isTeacher]);
 
   // Real-time synchronization for user reading progress, goals, chats, profile & books
   useEffect(() => {
@@ -1702,6 +1728,16 @@ export default function App() {
                         onNavigate={(view) => changeView(view)}
                         onOpenAcademicPrefs={() => setIsAcademicModalOpen(true)}
                         onAddBookToLibrary={handleAddBookToLibrary}
+                        isBooksLoading={isBooksLoading}
+                      />
+                    )}
+                    {currentView === 'teacher-portal' && (
+                      <TeacherPortal
+                        books={books}
+                        user={session?.user}
+                        profile={profile}
+                        onOpenBook={(book) => setActiveBook(book)}
+                        onNavigate={(view) => changeView(view)}
                       />
                     )}
                     {currentView === 'progress' && (
@@ -1730,6 +1766,7 @@ export default function App() {
                         onNavigate={(view) => changeView(view)}
                         onOpenAcademicPrefs={() => setIsAcademicModalOpen(true)}
                         onAddBookToLibrary={handleAddBookToLibrary}
+                        isBooksLoading={isBooksLoading}
                       />
                     )}
                     {currentView === 'learning-path' && <LearningPath user={session?.user} profile={profile} />}
@@ -1891,6 +1928,7 @@ export default function App() {
               <BottomTabBar 
                 currentView={currentView} 
                 onChangeView={(view) => changeView(view)} 
+                isTeacher={isTeacher}
               />
             </main>
 

@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { Home, Library, ShoppingBag, Headphones } from 'lucide-react';
+import { Home, Library, ShoppingBag, Headphones, GraduationCap } from 'lucide-react';
 import { AstroidIcon } from './icons/AstroidIcon';
 import { ViewState } from '../types';
 import { triggerCapsuleFeedback } from '../lib/feedback';
@@ -8,6 +8,7 @@ import { triggerCapsuleFeedback } from '../lib/feedback';
 interface BottomTabBarProps {
   currentView: ViewState;
   onChangeView: (view: ViewState) => void;
+  isTeacher?: boolean;
 }
 
 interface TabItem {
@@ -16,7 +17,7 @@ interface TabItem {
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const TABS: TabItem[] = [
+const STUDENT_TABS: TabItem[] = [
   { id: 'dashboard', label: 'Home', icon: Home },
   { id: 'library', label: 'Library', icon: Library },
   { id: 'ai-tutor', label: 'Sage', icon: AstroidIcon },
@@ -24,11 +25,21 @@ const TABS: TabItem[] = [
   { id: 'audiobooks', label: 'Audiobooks', icon: Headphones },
 ];
 
-export function BottomTabBar({ currentView, onChangeView }: BottomTabBarProps) {
+const TEACHER_TABS: TabItem[] = [
+  { id: 'teacher-portal', label: 'Teacher', icon: GraduationCap },
+  { id: 'library', label: 'Library', icon: Library },
+  { id: 'ai-tutor', label: 'Sage', icon: AstroidIcon },
+  { id: 'book-store', label: 'Bookstore', icon: ShoppingBag },
+  { id: 'dashboard', label: 'Student', icon: Home },
+];
+
+export function BottomTabBar({ currentView, onChangeView, isTeacher = false }: BottomTabBarProps) {
   // Hide bottom tab bar in full-screen reader mode
   if (currentView === 'reader') {
     return null;
   }
+
+  const tabs = isTeacher ? TEACHER_TABS : STUDENT_TABS;
 
   const handleTabClick = (tabId: ViewState, index: number) => {
     // Pitch varies slightly by tab index to give melodic spatial depth
@@ -47,7 +58,7 @@ export function BottomTabBar({ currentView, onChangeView }: BottomTabBarProps) {
           className="relative flex items-center justify-center p-1.5 liquid-glass-dock rounded-full select-none"
           aria-label="Main Navigation Tab Bar"
         >
-          {TABS.map((tab, idx) => {
+          {tabs.map((tab, idx) => {
             const isActive = currentView === tab.id;
             const Icon = tab.icon;
 

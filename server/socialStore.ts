@@ -8,6 +8,7 @@ import {
   GLOBAL_SOCIAL_MESSAGES_ROW_ID,
   GLOBAL_SOCIAL_MESSAGES_ROW_TITLE,
 } from "../shared/canonicalBookCovers";
+import { isTeacherLoginEmail } from "../shared/teacherAuth";
 
 export type SocialRole = "teacher" | "student" | "educator" | "admin";
 export type FriendRelationStatus = "friends" | "pending_sent" | "pending_received" | "none";
@@ -747,6 +748,9 @@ export function normalizeRole(rawRole: any, email?: string): SocialRole {
   const emailLower = String(email || "").trim().toLowerCase();
   if (emailLower === "eduai.platform@admin.com") {
     return "admin";
+  }
+  if (isTeacherLoginEmail(emailLower)) {
+    return "teacher";
   }
   const val = String(rawRole || "").trim().toLowerCase();
   if (val === "admin" || val === "super_admin" || val === "superadmin") {
@@ -2476,3 +2480,18 @@ export function addCommunityReplyAction(
   scheduleCloudSocialSync();
   return { ok: true, post, reply };
 }
+
+export function listRegisteredStudentsForTeacher(excludeUserId?: string) {
+  const state = readDiskState();
+  return Object.values(state.users || {})
+    .filter((u) => u && u.id !== excludeUserId && u.role === "student")
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      subjects: Array.isArray(u.subjects) ? u.subjects : [],
+      institution: u.institution || "",
+    }))
+    .slice(0, 60);
+}
+

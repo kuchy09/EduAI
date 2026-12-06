@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Book, Bookmark } from '../types';
 import { Filter, Search, Bookmark as BookmarkIcon, LayoutGrid, List, HardDriveDownload, CheckCircle2, Loader2, WifiOff, CloudDownload, X, ShoppingBag, BookmarkCheck, ArrowRight, Compass, Headphones } from 'lucide-react';
 import { BookCoverVisual } from './BookCoverVisual';
+import { BookSkeletonGrid } from './BookSkeletonGrid';
 import { useOffline } from '../lib/useOffline';
 import { platformBookStoreCatalog } from '../data';
 import {
@@ -28,9 +29,10 @@ interface LibraryProps {
   onAddBookToLibrary?: (book: Book) => void;
   onNavigate?: (view: any) => void;
   onOpenAcademicPrefs?: () => void;
+  isBooksLoading?: boolean;
 }
 
-export function Library({ books, categories, onBookSelect, onListenBook, bookmarks, user, profile, onAddBookToLibrary, onNavigate, onOpenAcademicPrefs }: LibraryProps) {
+export function Library({ books, categories, onBookSelect, onListenBook, bookmarks, user, profile, onAddBookToLibrary, onNavigate, onOpenAcademicPrefs, isBooksLoading }: LibraryProps) {
   const [activeCategory, setActiveCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'books' | 'bookmarks' | 'downloaded'>('books');
@@ -347,6 +349,23 @@ export function Library({ books, categories, onBookSelect, onListenBook, bookmar
             )}
           </div>
 
+          {isBooksLoading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div
+                  key={`ai-lib-skel-${idx}`}
+                  className="bg-white/90 dark:bg-[#1e1e24] p-3 rounded-2xl border border-slate-200/70 dark:border-white/10 flex gap-3 items-center animate-pulse"
+                >
+                  <div className="w-12 h-18 aspect-[2/3] rounded-lg bg-[#EFECE4] dark:bg-[#171E24] shrink-0" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="h-3 w-20 rounded-full bg-indigo-500/20" />
+                    <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-slate-700" />
+                    <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-slate-800" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             {aiRecommendedForLibrary.map(({ book, matchReason }) => {
               const inLib = libraryIdSet.has(book.id) || addedBookIds.has(book.id);
@@ -379,6 +398,7 @@ export function Library({ books, categories, onBookSelect, onListenBook, bookmar
               );
             })}
           </div>
+          )}
         </section>
       )}
 
@@ -419,7 +439,9 @@ export function Library({ books, categories, onBookSelect, onListenBook, bookmar
             </div>
           </div>
 
-          {displayMode === 'grid' ? (
+          {isBooksLoading ? (
+            <BookSkeletonGrid message="Assembling Scholarly Library & Curriculum Shelves..." />
+          ) : displayMode === 'grid' ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4 md:gap-6 w-full max-w-full">
               {filteredBooks.map((book) => {
                 const cached = isBookCached(book.id);

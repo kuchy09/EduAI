@@ -292,7 +292,7 @@ function buildBodyAuthRequest(
       },
     };
   }
-  if (method === 'POST' || method === 'PUT') {
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
     let parsedBody: Record<string, any> = {};
     if (typeof options.body === 'string' && options.body.trim()) {
       try {
@@ -399,6 +399,10 @@ async function socialFetch<T = any>(path: string, options: RequestInit = {}): Pr
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
   return data as T;
+}
+
+export async function authenticatedApiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  return socialFetch<T>(path, options);
 }
 
 export async function fetchSocialBootstrap(): Promise<SocialBootstrapPayload> {

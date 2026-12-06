@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Map, Users, Settings, LifeBuoy, Code, User, LineChart, X, UserPlus, Moon, Sun, LogOut, FlaskConical, BookOpen, Brain, Zap } from 'lucide-react';
+import { Map, Users, Settings, LifeBuoy, Code, User, LineChart, X, UserPlus, Moon, Sun, LogOut, FlaskConical, BookOpen, Brain, Zap, GraduationCap } from 'lucide-react';
 import { ViewState } from '../types';
 import { supabase, clearStaleSupabaseTokens } from '../lib/supabase';
 import { triggerCapsuleFeedback } from '../lib/feedback';
 import { useUserAvatar, markAvatarUrlFailed } from '../lib/userAvatarService';
 import { safeStorage, safeSessionStorage } from '../lib/safeStorage';
 import { isAdminLoginEmail } from '../../shared/adminAuth';
+import { isTeacherAccount } from '../../shared/teacherAuth';
 import { EduAiBrandMark } from './icons/EduAiBrandMark';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -90,12 +91,17 @@ export function Sidebar({ currentView, onChangeView, isOpen, onClose, user: prop
     }
   }, []);
 
+  const isTeacher = isTeacherAccount(user, profile);
+
   const navItems: { 
     id: ViewState; 
     label: string; 
     icon: React.ReactNode;
     subItems?: { id: ViewState; label: string; icon: React.ReactNode }[];
   }[] = [
+    ...(isTeacher
+      ? [{ id: 'teacher-portal' as ViewState, label: 'EduAI Teacher Portal', icon: <GraduationCap className="w-5 h-5" /> }]
+      : []),
     { id: 'library', label: '01 · Learn (Library)', icon: <BookOpen className="w-5 h-5" /> },
     { id: 'ai-tutor', label: '02 · Understand (Sage AI)', icon: <Brain className="w-5 h-5" /> },
     { id: 'edulab', label: '03 · Experiment (EduLab)', icon: <FlaskConical className="w-5 h-5" /> },

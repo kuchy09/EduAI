@@ -1,8 +1,9 @@
 import {
   Bell, MoreHorizontal, ArrowRight,
   BookmarkCheck, MessageCircle, Moon, Sun, User, Camera, Loader2,
-  MessageSquare, LogOut, Award
+  MessageSquare, LogOut, Award, GraduationCap
 } from 'lucide-react';
+import { isTeacherAccount } from '../../shared/teacherAuth';
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { Book, ViewState } from '../types';
 import { getStoredNotifications } from '../lib/notifications';
@@ -384,6 +385,22 @@ export function Header({
 
               {/* Action: Go to Profile & Shortcuts */}
               <div className="py-2.5 space-y-1">
+                {isTeacherAccount(user, profile) && (
+                  <button
+                    onClick={() => {
+                      setIsProfileMenuOpen(false);
+                      onNavigate('teacher-portal');
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-brand-50 dark:bg-brand-950/40 hover:bg-brand-100/80 dark:hover:bg-brand-900/50 text-brand-800 dark:text-brand-300 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <GraduationCap className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+                      <span>Open Teacher Portal</span>
+                    </div>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
                 <button
                   onClick={() => headerFileInputRef.current?.click()}
                   disabled={isUploadingPhoto}
